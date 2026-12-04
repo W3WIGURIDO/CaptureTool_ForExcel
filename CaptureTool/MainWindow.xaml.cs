@@ -466,10 +466,13 @@ namespace CaptureTool
         private void UpdateMainSaveStatus()
         {
             if (mainSaveStatusText == null) return;
-            string filePath = settings.FileName;
-            string bookName = closedXML == null || !closedXML.HasWorkbook || string.IsNullOrEmpty(filePath)
-                ? "ブック未選択" : System.IO.Path.GetFileName(filePath);
-            Title = "CaptureTool For Excel - " + bookName;
+            if (closedXML == null || !closedXML.HasWorkbook)
+                Title = "CaptureTool For Excel";
+            else
+            {
+                string bookName = System.IO.Path.GetFileName(settings.FileName ?? string.Empty);
+                Title = string.IsNullOrEmpty(bookName) ? "ブック名未設定" : bookName;
+            }
             if (imageGridWindow != null)
                 imageGridWindow.SetUndoAvailability(closedXML != null && closedXML.CanUndoImageDeletion &&
                     imageGridWindow.ActiveSheetName == closedXML.CurrentWorksheetName &&
@@ -580,11 +583,27 @@ namespace CaptureTool
                 var pixelFormat = settings.PixelFormats.Keys.ElementAt(pixelIndex);
                 int captureMode = Math.Max(0, Math.Min(settings.CaptureModeIndex, 2));
 
+                // 自分で非表示にしたウィンドウだけを復元する。元から隠れていた
+                // メイン／ミニウィンドウや一覧を撮影後に勝手に表示しない。
+                bool restoreTargetWindow = false;
+                ImageGridWindow hiddenImageGrid = null;
+                bool updateGridAfterRestore = false;
                 try
                 {
                     if (hideWindow)
                     {
-                        targetWindow.Visibility = Visibility.Hidden;
+                        if (targetWindow.Visibility == Visibility.Visible)
+                        {
+                            restoreTargetWindow = true;
+                            targetWindow.Visibility = Visibility.Hidden;
+                        }
+                        // ウィンドウ撮影の挙動は変えず、画面撮影時だけ一覧も隠す。
+                        if (screenCapture && imageGridWindow != null &&
+                            imageGridWindow.Visibility == Visibility.Visible)
+                        {
+                            hiddenImageGrid = imageGridWindow;
+                            hiddenImageGrid.Visibility = Visibility.Hidden;
+                        }
                         await Task.Delay(200); // UI スレッドは待機中も操作可能
                     }
                     if (_closingRequested || _discardOnClose) return;
@@ -609,14 +628,33 @@ namespace CaptureTool
                         if (draftDescription != null && nextImageDescriptionTextBox.Text == draftDescription)
                             nextImageDescriptionTextBox.Clear();
                         if (settings.EnableImageGridSourceAutoUpdate == true)
-                            UpdateViewImageWindowSource();
+                        {
+                            // 一時的に隠した一覧は、表示を戻してから更新する。
+                            // 隠れた一覧は UpdateViewImageWindowSource が更新しないため。
+                            if (hiddenImageGrid != null)
+                                updateGridAfterRestore = true;
+                            else
+                                UpdateViewImageWindowSource();
+                        }
                     }
                 }
                 finally
                 {
-                    if (hideWindow && targetWindow.IsLoaded)
-                        targetWindow.Visibility = Visibility.Visible;
+                    try
+                    {
+                        if (restoreTargetWindow && targetWindow.IsLoaded && !_closeApproved &&
+                            (ReferenceEquals(targetWindow, this) || ReferenceEquals(targetWindow, miniWindow)))
+                            targetWindow.Visibility = Visibility.Visible;
+                    }
+                    finally
+                    {
+                        if (hiddenImageGrid != null && !hiddenImageGrid.IsClosedForEditing &&
+                            ReferenceEquals(imageGridWindow, hiddenImageGrid))
+                            hiddenImageGrid.Visibility = Visibility.Visible;
+                    }
                 }
+                if (updateGridAfterRestore)
+                    UpdateViewImageWindowSource();
             }));
         }
 
