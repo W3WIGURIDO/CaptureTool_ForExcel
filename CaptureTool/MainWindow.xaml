@@ -37,15 +37,6 @@
                         Padding="7,3" VerticalAlignment="Top"/>
             </Grid>
             <StackPanel Grid.Row="1">
-                <Grid Margin="3,1,3,4">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="ブック：" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="bookNameLabel" Grid.Column="1" Text="ファイル未選択"
-                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                </Grid>
                 <WrapPanel x:Name="workSheetGrid" Margin="3,0,3,5" VerticalAlignment="Center">
                     <TextBlock Text="ワークシート：" VerticalAlignment="Center"/>
                     <ComboBox x:Name="WorkSheetSelect" Width="185" VerticalAlignment="Center"

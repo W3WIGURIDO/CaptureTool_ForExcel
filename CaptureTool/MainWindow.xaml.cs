@@ -49,6 +49,7 @@ namespace CaptureTool
         private BridgeClosedXML closedXML;
         // 一覧はブック全体で1枚だけ。現在の選択シートへ追従する。
         private ImageGridWindow imageGridWindow;
+        private bool imageGridNeedsReload;
         private ImageGridWindow[] OpenImageGridWindows =>
             imageGridWindow == null ? new ImageGridWindow[0] : new[] { imageGridWindow };
         private int appliedImageListDisplayModeIndex;
@@ -466,9 +467,13 @@ namespace CaptureTool
         {
             if (mainSaveStatusText == null) return;
             string filePath = settings.FileName;
-            bookNameLabel.Text = string.IsNullOrEmpty(filePath)
+            string bookName = closedXML == null || !closedXML.HasWorkbook || string.IsNullOrEmpty(filePath)
                 ? "ブック未選択" : System.IO.Path.GetFileName(filePath);
-            bookNameLabel.ToolTip = filePath;
+            Title = "CaptureTool For Excel - " + bookName;
+            if (imageGridWindow != null)
+                imageGridWindow.SetUndoAvailability(closedXML != null && closedXML.CanUndoImageDeletion &&
+                    imageGridWindow.ActiveSheetName == closedXML.CurrentWorksheetName &&
+                    !imageGridNeedsReload && !imageGridWindow.Photos.Any(photo => photo.HasDirtyDescription || photo.IsCommitPending));
             captureKeysHintText.Text = string.Format(
                 "撮影キー：ウィンドウ {0}+{1} ／ 画面 {2}+{3}",
                 settings.PreKeyText, settings.KeyText,
@@ -1250,6 +1255,8 @@ namespace CaptureTool
                                 closedXML.ChangeSelectionWorkSheet(previousPosition);
                         }
                         catch (Exception rollbackError) { Debug.WriteLine(rollbackError); }
+                        try { ShowCurrentSheetInImageGrid(force: true); }
+                        catch (Exception refreshError) { Debug.WriteLine(refreshError); }
                         revertingWorksheetSelection = true;
                         combo.SelectedValue = previousPosition;
                         revertingWorksheetSelection = false;
@@ -1301,6 +1308,7 @@ namespace CaptureTool
         {
             EnqueueWorkbookOperation(() =>
             {
+                if (!PrepareImageGridForWorkbookSwitch()) return;
                 if (closedXML.ModFlag && !ShowNonSaveMessage())
                     return;
 
@@ -1309,21 +1317,23 @@ namespace CaptureTool
                     return;
 
                 WorkSheetSelect.SelectionChanged -= WorkSheetSelect_SelectionChanged;
+                bool switched = false;
                 try
                 {
-                    CloseImageGridWindows();
                     if (!closedXML.OpenWorkBook())
                     {
                         settings.FileName = previousPath;
                         return;
                     }
+                    switched = true;
                     if (isNoFileMode)
                         ChangeNoFileMode(true);
                     WorkSheetSelect.SelectedIndex = 0;
+                    ShowCurrentSheetInImageGrid(force: true);
                 }
                 catch
                 {
-                    settings.FileName = previousPath;
+                    if (!switched) settings.FileName = previousPath;
                     throw;
                 }
                 finally
@@ -1337,6 +1347,7 @@ namespace CaptureTool
         {
             EnqueueWorkbookOperation(() =>
             {
+                if (!PrepareImageGridForWorkbookSwitch()) return;
                 if (closedXML.ModFlag && !ShowNonSaveMessage())
                     return;
 
@@ -1345,21 +1356,23 @@ namespace CaptureTool
                     return;
 
                 WorkSheetSelect.SelectionChanged -= WorkSheetSelect_SelectionChanged;
+                bool switched = false;
                 try
                 {
-                    CloseImageGridWindows();
                     if (!closedXML.CreateNewBook())
                     {
                         settings.FileName = previousPath;
                         return;
                     }
+                    switched = true;
                     if (isNoFileMode)
                         ChangeNoFileMode(true);
                     WorkSheetSelect.SelectedIndex = 0;
+                    ShowCurrentSheetInImageGrid(force: true);
                 }
                 catch
                 {
-                    settings.FileName = previousPath;
+                    if (!switched) settings.FileName = previousPath;
                     throw;
                 }
                 finally
@@ -1406,7 +1419,7 @@ namespace CaptureTool
         {
             if (imageGridWindow != null)
             {
-                ShowCurrentSheetInImageGrid();
+                ShowCurrentSheetInImageGrid(force: imageGridNeedsReload);
                 if (imageGridWindow.Visibility == Visibility.Hidden)
                     imageGridWindow.Show();
                 if (activate)
@@ -1433,32 +1446,51 @@ namespace CaptureTool
             grid.EditDescriptionRequested += photo => EditImageDescription(grid, photo);
             grid.InlineDescriptionCommitRequested += CommitInlineDescription;
             grid.InlineCloseRequested += CloseImageGridAfterCommit;
+            grid.DeleteImagesRequested += DeleteImagesFromGrid;
+            grid.UndoDeleteRequested += UndoImagesFromGrid;
+            grid.SetUndoAvailability(closedXML.CanUndoImageDeletion);
             grid.Closed += (igsender, ige) =>
             {
                 if (ReferenceEquals(imageGridWindow, grid))
                     imageGridWindow = null;
             };
             imageGridWindow = grid;
+            imageGridNeedsReload = false;
             grid.Show();
             if (activate) grid.Activate();
         }
 
         // タイトルと画像だけを更新。編集ドラフトの確定は呼び出し元のキューで行う。
-        private void ShowCurrentSheetInImageGrid()
+        private void ShowCurrentSheetInImageGrid(bool force = false)
         {
             if (imageGridWindow == null) return;
             string sheetName = closedXML.CurrentWorksheetName;
-            if (imageGridWindow.ActiveSheetName == sheetName) return;
-            var photos = ImageGridSource.GetPhotosFromImageEntries(closedXML.GetImageEntries());
-            if (photos == null)
-                throw new InvalidOperationException("切替先の画像一覧を読み込めませんでした。");
-            imageGridWindow.ShowSheet(sheetName, photos);
+            if (string.IsNullOrEmpty(sheetName)) return;
+            if (!force && imageGridWindow.ActiveSheetName == sheetName) return;
+            try
+            {
+                var photos = ImageGridSource.GetPhotosFromImageEntries(closedXML.GetImageEntries());
+                if (photos == null)
+                    throw new InvalidOperationException("切替先の画像一覧を読み込めませんでした。");
+                imageGridWindow.ShowSheet(sheetName, photos);
+                imageGridNeedsReload = false;
+                imageGridWindow.SetUndoAvailability(closedXML.CanUndoImageDeletion);
+            }
+            catch
+            {
+                // 異なるブックの古い画像や操作対象を残さない。
+                imageGridWindow.ShowSheet(sheetName, new Photo[0]);
+                imageGridNeedsReload = true;
+                imageGridWindow.SetUndoAvailability(false);
+                throw;
+            }
         }
 
         private void reopenFileButton_Click(object sender, RoutedEventArgs e)
         {
             EnqueueWorkbookOperation(() =>
             {
+                if (!PrepareImageGridForWorkbookSwitch()) return;
                 if (closedXML.ModFlag)
                 {
                     bool dResult = ShowNonSaveMessage();
@@ -1475,17 +1507,23 @@ namespace CaptureTool
             });
         }
 
-        // ブックの破棄より前に未確定の説明を反映する。失敗した一覧は閉じない。
+        // ブック切替前に説明を反映する。保存・破棄は呼び出し元で確認する。
+        private bool PrepareImageGridForWorkbookSwitch()
+        {
+            if (OpenImageGridWindows.Any(grid => !CommitGridDescriptionsCore(grid)))
+                throw new InvalidOperationException("画像一覧に未反映の説明があります。内容を確認して再試行してください。");
+            // キューの呼び出し元へ戻り、既存の保存ロック待機に移る。
+            return closedXML == null || !closedXML.HasPendingFileLock;
+        }
+
         private void CloseImageGridWindows()
         {
             var windows = OpenImageGridWindows;
             bool hadDrafts = windows.Any(grid => grid.Photos.Any(photo => photo.HasDirtyDescription));
-            if (windows.Any(grid => !CommitGridDescriptionsCore(grid)))
-                throw new InvalidOperationException("画像一覧に未反映の説明があります。内容を確認して再試行してください。");
-            if (hadDrafts && closedXML != null && closedXML.ModFlag && !closedXML.HasPendingFileLock)
-                throw new InvalidOperationException("説明はブック未保存です。保存してからブックを切り替えてください。");
-            if (closedXML != null && closedXML.HasPendingFileLock)
-                throw new InvalidOperationException("説明の保存待機中です。ブックの切り替えは保存後に実行してください。");
+            if (!PrepareImageGridForWorkbookSwitch())
+                throw new InvalidOperationException("説明の保存待機中です。保存後に再試行してください。");
+            if (hadDrafts && closedXML != null && closedXML.ModFlag)
+                throw new InvalidOperationException("説明はブック未保存です。保存してから終了してください。");
             foreach (var grid in windows)
                 grid.AllowCloseAfterCommit();
             imageGridWindow = null;
@@ -1495,7 +1533,6 @@ namespace CaptureTool
         {
             int previousPosition = closedXML.CurrentWorksheetPosition;
             settings.WorkSheets.TryGetValue(previousPosition, out string previousName);
-            CloseImageGridWindows();
             if (!closedXML.OpenWorkBook())
                 return;
 
@@ -1506,6 +1543,7 @@ namespace CaptureTool
 
             settings.WorkSheetsIndex = index;
             closedXML.ChangeSelectionWorkSheet(settings.WorkSheets.ElementAt(index).Key);
+            ShowCurrentSheetInImageGrid(force: true);
         }
 
         private void UpdateViewImageWindowSource()
@@ -1756,34 +1794,92 @@ namespace CaptureTool
 
         private void deleteImageListButton_Click(object sender, RoutedEventArgs e)
         {
+            // 削除専用の別ウィンドウは開かず、共通の画像一覧へ移動する。
+            viewImageListButton_Click(sender, e);
+        }
+
+
+        private static bool SameImageEntry(BridgeClosedXML.ImageEntry expected,
+            BridgeClosedXML.ImageEntry current)
+        {
+            return expected != null && current != null && expected.SheetName == current.SheetName &&
+                expected.Index == current.Index && expected.StartRow == current.StartRow &&
+                expected.StartColumn == current.StartColumn && expected.PictureName == current.PictureName;
+        }
+
+        private void DeleteImagesFromGrid(ImageGridWindow grid, Photo[] requestedPhotos)
+        {
             EnqueueWorkbookOperation(() =>
             {
-                if (closedXML.ModFlag)
-                {
-                    bool dResult = ShowNonSaveMessage2();
-                    if (!dResult)
-                    {
-                        return;
-                    }
-                }
-                if (!settings.TryGetSelectedWorkSheet(out var selectedSheet))
+                if (grid == null || !ReferenceEquals(grid, imageGridWindow) ||
+                    grid.IsClosedForEditing || closedXML == null || !closedXML.HasWorkbook ||
+                    grid.ActiveSheetName != closedXML.CurrentWorksheetName || requestedPhotos == null)
                     return;
-                string sheetName = selectedSheet.Value;
-                ImageGridWindow imageGridWindow = new ImageGridWindow(ImageGridSource.GetSourceFromMemoryStream(closedXML.GetImageList(), true)) { Title = string.Format("シート：[{0}]の削除する画像を選択(※注意　削除後、シートは自動保存されます)", sheetName) };
-                if (imageGridWindow.ShowDialog(out bool[] chResult) && chResult.Contains(true))
+                Photo[] selected = requestedPhotos.Distinct().ToArray();
+                if (selected.Length == 0 || selected.Any(photo => photo == null || !grid.Photos.Contains(photo)))
+                    throw new InvalidOperationException("画像一覧が変更されました。削除対象を選び直してください。");
+
+                string labels = string.Join("、", selected.Take(8).Select(photo => "No." + photo.Caption));
+                if (selected.Length > 8) labels += " ほか";
+                string prompt = string.Format("シート「{0}」の画像 {1}（{2}枚）を削除しますか？\n\n" +
+                    "削除後、ブックは自動保存されます。", grid.ActiveSheetName, labels, selected.Length);
+                if (MessageBox.Show(grid, prompt, "画像削除の確認", MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+
+                if (!CommitGridDescriptionsCore(grid))
+                    throw new InvalidOperationException("未反映の説明があります。内容を確認して再試行してください。");
+                if (closedXML.HasPendingFileLock) return;
+                if (closedXML.ModFlag && !ShowNonSaveMessage2()) return;
+                if (closedXML.HasPendingFileLock) return;
+
+                var current = closedXML.GetImageEntries();
+                var mask = new bool[current.Length];
+                foreach (var photo in selected)
                 {
-                    // 差替え対象の旧画像ストリームは解放されるため、一覧を安全に作り直す。
-                    bool reopenList = this.imageGridWindow != null;
-                    Rect? bounds = reopenList ? this.imageGridWindow.RestoreBounds : (Rect?)null;
-                    WindowState state = reopenList ? this.imageGridWindow.WindowState : WindowState.Normal;
-                    CloseImageGridWindows();
-                    closedXML.ReplaceDeletedImagesSheet(chResult);
-                    if (reopenList)
-                        OpenImageGridForCurrentSheet(activate: false,
-                            previousBounds: bounds, previousState: state);
-                    // 保存がロックされてもインメモリのブックを保持し、操作キューが再試行する。
+                    var entry = photo.Entry;
+                    if (entry == null || entry.Index < 0 || entry.Index >= current.Length ||
+                        !SameImageEntry(entry, current[entry.Index]) || mask[entry.Index])
+                        throw new InvalidOperationException("画像一覧が変更されました。削除対象を選び直してください。");
+                    mask[entry.Index] = true;
                 }
 
+                try { closedXML.DeleteImagesWithUndo(mask); }
+                finally
+                {
+                    if (ReferenceEquals(grid, imageGridWindow) && closedXML.HasWorkbook)
+                        ShowCurrentSheetInImageGrid(force: true);
+                }
+            });
+        }
+
+        private void UndoImagesFromGrid(ImageGridWindow grid)
+        {
+            EnqueueWorkbookOperation(() =>
+            {
+                if (grid == null || !ReferenceEquals(grid, imageGridWindow) ||
+                    grid.IsClosedForEditing || closedXML == null || !closedXML.HasWorkbook ||
+                    grid.ActiveSheetName != closedXML.CurrentWorksheetName)
+                    return;
+                if (!CommitGridDescriptionsCore(grid))
+                    throw new InvalidOperationException("未反映の説明があります。内容を確認してください。");
+                if (closedXML.HasPendingFileLock) return;
+                if (!closedXML.CanUndoImageDeletion)
+                {
+                    MessageBox.Show(grid, "取り消せる画像削除はありません。", "画像削除の取り消し",
+                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                if (MessageBox.Show(grid, "直前に削除した画像を元の順番に戻しますか？\n復元後、ブックを保存します。",
+                    "画像削除の取り消し", MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+                try { closedXML.UndoDeletedImages(); }
+                finally
+                {
+                    if (ReferenceEquals(grid, imageGridWindow) && closedXML.HasWorkbook)
+                        ShowCurrentSheetInImageGrid(force: true);
+                }
             });
         }
 
@@ -1966,6 +2062,7 @@ namespace CaptureTool
         {
             EnqueueWorkbookOperation(() =>
             {
+                if (!PrepareImageGridForWorkbookSwitch()) return;
                 if (closedXML.ModFlag)
                 {
                     bool dResult = ShowNonSaveMessage();
@@ -1997,7 +2094,7 @@ namespace CaptureTool
                     if (System.IO.Directory.Exists(dir))
                     {
                         string fileNametmp = System.IO.Path.GetFileName(dir);
-                        CloseImageGridWindows();
+                        if (!PrepareImageGridForWorkbookSwitch()) return;
                         string previousPath = settings.FileName;
                         settings.FileName = System.IO.Path.Combine(dir, fileNametmp + ".xlsx");
                         lastResult = closedXML.CreateNewBook();
@@ -2008,6 +2105,7 @@ namespace CaptureTool
                         }
                         if (lastResult)
                         {
+                            ShowCurrentSheetInImageGrid(force: true);
                             if (isNoFileMode)
                                 ChangeNoFileMode(true);
                             if (!closedXML.HasSavedFile)
@@ -2029,6 +2127,7 @@ namespace CaptureTool
                                     return;
                                 }
                                 closedXML.UnloadWorkBook();
+                                imageGridWindow?.ClearWorkbook();
                                 ChangeNoFileMode(false);
                                 System.IO.File.Delete(settings.FileName);
                                 lastResult = false;
@@ -2055,6 +2154,7 @@ namespace CaptureTool
                     }
                     closedXML = nextBook;
                     previousBook?.UnloadWorkBook();
+                    ShowCurrentSheetInImageGrid(force: true);
                     if (isNoFileMode && closedXML.HasWorkbook)
                         ChangeNoFileMode(true);
                 }

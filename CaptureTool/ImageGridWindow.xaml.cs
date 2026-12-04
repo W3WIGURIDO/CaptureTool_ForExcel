@@ -36,6 +36,13 @@ namespace CaptureTool
         public event Action<Photo> EditDescriptionRequested;
         public event Action<ImageGridWindow, Photo> InlineDescriptionCommitRequested;
         public event Action<ImageGridWindow> InlineCloseRequested;
+        public event Action<ImageGridWindow, Photo[]> DeleteImagesRequested;
+        public event Action<ImageGridWindow> UndoDeleteRequested;
+
+        public void SetUndoAvailability(bool available)
+        {
+            undoDeleteButton.IsEnabled = available;
+        }
         public ImageGridWindow(ImageGridSource imageGridSource)
         {
             InitializeComponent();
@@ -72,9 +79,24 @@ namespace CaptureTool
             savedStatusTimer.Stop();
             imagePopupGrid.Visibility = Visibility.Hidden;
             imagePopup.Source = null;
+            photoListView.SelectedItems.Clear();
             imageGridSource.Photos = photos;
             ActiveSheetName = sheetName;
             Title = string.Format("シート：[{0}]の画像一覧", sheetName);
+        }
+
+        public void ClearWorkbook()
+        {
+            photoSourceVersion++;
+            pendingPhotos = null;
+            savedStatusTimer.Stop();
+            imagePopupGrid.Visibility = Visibility.Hidden;
+            imagePopup.Source = null;
+            photoListView.SelectedItems.Clear();
+            imageGridSource.Photos = new Photo[0];
+            ActiveSheetName = null;
+            Title = "画像一覧";
+            SetUndoAvailability(false);
         }
 
         private static bool SameImage(Photo left, Photo right)
@@ -247,7 +269,7 @@ namespace CaptureTool
             DependencyObject element = e.OriginalSource as DependencyObject;
             while (element != null && !(element is ListViewItem))
             {
-                if (element is Button || element is TextBox) return;
+                if (element is Button || element is CheckBox || element is TextBox) return;
                 element = element is Visual ? VisualTreeHelper.GetParent(element) : null;
             }
             if (sender is ListViewItem viewItem && viewItem.Content is Photo photo && !imageGridSource.EnableCheckBox)
@@ -295,16 +317,34 @@ namespace CaptureTool
             return isOK;
         }
 
+        private void DeletePhotoButton_Click(object sender, RoutedEventArgs e)
+        {
+            e.Handled = true;
+            if (sender is Button button && button.DataContext is Photo photo)
+                DeleteImagesRequested?.Invoke(this, new[] { photo });
+        }
+
         private void deleteButton_Click(object sender, RoutedEventArgs e)
         {
-            isOK = true;
-            Close();
+            var selected = Photos.Where(photo => photo.CheckBoxIsChecked == true).ToArray();
+            if (selected.Length == 0)
+            {
+                MessageBox.Show(this, "削除する画像を選択してください。", "画像削除",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            DeleteImagesRequested?.Invoke(this, selected);
         }
 
         private void cancelButton_Click(object sender, RoutedEventArgs e)
         {
-            isOK = false;
-            Close();
+            foreach (var photo in Photos) photo.CheckBoxIsChecked = false;
+            photoListView.SelectedItems.Clear();
+        }
+
+        private void UndoDeleteButton_Click(object sender, RoutedEventArgs e)
+        {
+            UndoDeleteRequested?.Invoke(this);
         }
     }
     public class Photo : INotifyPropertyChanged
@@ -453,8 +493,10 @@ namespace CaptureTool
                     ms.Seek(0, SeekOrigin.Begin);   // ストリームの位置をリセット
                     BitmapImage bitmapImage = new BitmapImage();
                     bitmapImage.BeginInit();            // BitmapImage の初期化の開始を通知します。
-                    bitmapImage.StreamSource = ms;      // BitmapImage のストリーム ソースを設定します。
-                    bitmapImage.EndInit();              // BitmapImage の初期化の終了を通知します。
+                    bitmapImage.StreamSource = ms;      // ブックが切り替わっても画像を参照できるようロードする。
+                    bitmapImage.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmapImage.EndInit();
+                    if (bitmapImage.CanFreeze) bitmapImage.Freeze();              // BitmapImage の初期化の終了を通知します。
                     string caption = count.ToString();
                     count++;
                     Photo photo = new Photo() { Caption = caption, ImageSource = bitmapImage };
@@ -485,7 +527,7 @@ namespace CaptureTool
             {
                 Photos = GetPhotosFromImageEntries(entries),
                 EnableCheckBox = false,
-                SelectionVisibility = Visibility.Collapsed
+                SelectionVisibility = Visibility.Visible
             };
         }
 
@@ -497,6 +539,7 @@ namespace CaptureTool
             {
                 photos[i].Entry = entries[i];
                 photos[i].Description = entries[i].Description;
+                photos[i].CheckBoxVisibility = Visibility.Visible;
             }
             return photos;
         }
