@@ -1,4 +1,4 @@
-﻿<Window x:Class="CaptureTool.MainWindow"
+<Window x:Class="CaptureTool.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -86,13 +86,10 @@
                             Margin="0,0,4,0" MinWidth="68"/>
                     <Button x:Name="addImageListButton" Content="画像追加" Click="addImageListButton_Click"
                             Margin="0,0,4,0" MinWidth="68"/>
-                    <Menu VerticalAlignment="Center">
-                        <MenuItem Header="画像操作">
-                            <MenuItem x:Name="deleteImageListButton" Header="画像を削除" Click="deleteImageListButton_Click"/>
-                            <Separator/>
-                            <MenuItem x:Name="batchButton" Header="一括処理" Click="batchButton_Click"/>
-                        </MenuItem>
-                    </Menu>
+                    <Button x:Name="deleteImageListButton" Content="画像を選択削除"
+                            Click="deleteImageListButton_Click" Margin="0,0,4,0" MinWidth="96"/>
+                    <Button x:Name="batchButton" Content="一括処理" Click="batchButton_Click"
+                            Margin="0,0,4,0" MinWidth="68"/>
                 </WrapPanel>
                 <TextBlock x:Name="captureKeysHintText" Margin="3,1,3,0" FontSize="10"
                            Foreground="#52677D" TextTrimming="CharacterEllipsis"

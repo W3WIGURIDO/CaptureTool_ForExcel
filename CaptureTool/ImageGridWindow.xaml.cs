@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -29,6 +29,9 @@ namespace CaptureTool
         private bool isClosedForEditing;
         private Photo[] pendingPhotos;
         private int photoSourceVersion;
+        private int deleteSelectionVersion;
+        public int DeleteSelectionVersion => deleteSelectionVersion;
+        public bool IsDeleteSelectionMode => imageGridSource.EnableCheckBox;
         public string ActiveSheetName { get; private set; }
         public bool IsClosedForEditing => isClosedForEditing;
         private readonly System.Windows.Threading.DispatcherTimer savedStatusTimer =
@@ -62,8 +65,7 @@ namespace CaptureTool
 
         public void SetInlineMode(bool enabled)
         {
-            // 削除選択画面には説明編集を出さない。
-            imageGridSource.InlineMode = enabled && !imageGridSource.EnableCheckBox;
+            imageGridSource.InlineMode = enabled;
         }
 
         public Photo[] Photos => imageGridSource.Photos ?? new Photo[0];
@@ -74,6 +76,8 @@ namespace CaptureTool
             if (isClosedForEditing || string.IsNullOrEmpty(sheetName) || photos == null ||
                 photos.Any(p => p.Entry == null || p.Entry.SheetName != sheetName))
                 throw new InvalidOperationException("画像一覧のシート情報を更新できません。");
+            if (ActiveSheetName != null && ActiveSheetName != sheetName)
+                EndDeleteSelection();
             photoSourceVersion++;
             pendingPhotos = null;
             savedStatusTimer.Stop();
@@ -87,6 +91,7 @@ namespace CaptureTool
 
         public void ClearWorkbook()
         {
+            EndDeleteSelection();
             photoSourceVersion++;
             pendingPhotos = null;
             savedStatusTimer.Stop();
@@ -153,7 +158,7 @@ namespace CaptureTool
 
         private void ImageGridWindow_Closing(object sender, CancelEventArgs e)
         {
-            if (allowClose || imageGridSource.EnableCheckBox ||
+            if (allowClose ||
                 !Photos.Any(p => p.HasDirtyDescription || p.IsCommitPending))
                 return;
             e.Cancel = true;
@@ -263,6 +268,17 @@ namespace CaptureTool
             return null;
         }
 
+        private void ListViewItem_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!imageGridSource.EnableCheckBox ||
+                !(sender is ListViewItem item) || !(item.Content is Photo photo))
+                return;
+
+            // 選択モードでは画像・チェックボックス・ボタンなどのクリックを選択切替にする。
+            photo.CheckBoxIsChecked = photo.CheckBoxIsChecked != true;
+            e.Handled = true;
+        }
+
         private void ListViewItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
             // タイル上の編集ボタンを押した場合は画像拡大を開かない。
@@ -278,6 +294,7 @@ namespace CaptureTool
 
         private void EditDescriptionButton_Click(object sender, RoutedEventArgs e)
         {
+            if (imageGridSource.EnableCheckBox) return;
             if (sender is Button button && button.DataContext is Photo photo)
                 EditDescriptionRequested?.Invoke(photo);
         }
@@ -317,9 +334,34 @@ namespace CaptureTool
             return isOK;
         }
 
+        public void BeginDeleteSelection()
+        {
+            if (imageGridSource.EnableCheckBox) return;
+            foreach (var photo in Photos) photo.CheckBoxIsChecked = false;
+            photoListView.SelectedItems.Clear();
+            imagePopupGrid.Visibility = Visibility.Hidden;
+            imagePopup.Source = null;
+            deleteSelectionVersion++;
+            imageGridSource.EnableCheckBox = true;
+        }
+
+        public void EndDeleteSelection()
+        {
+            if (imageGridSource.EnableCheckBox) deleteSelectionVersion++;
+            foreach (var photo in Photos) photo.CheckBoxIsChecked = false;
+            photoListView.SelectedItems.Clear();
+            imageGridSource.EnableCheckBox = false;
+        }
+
+        private void BeginDeleteSelectionButton_Click(object sender, RoutedEventArgs e)
+        {
+            BeginDeleteSelection();
+        }
+
         private void DeletePhotoButton_Click(object sender, RoutedEventArgs e)
         {
             e.Handled = true;
+            if (imageGridSource.EnableCheckBox) return;
             if (sender is Button button && button.DataContext is Photo photo)
                 DeleteImagesRequested?.Invoke(this, new[] { photo });
         }
@@ -338,8 +380,7 @@ namespace CaptureTool
 
         private void cancelButton_Click(object sender, RoutedEventArgs e)
         {
-            foreach (var photo in Photos) photo.CheckBoxIsChecked = false;
-            photoListView.SelectedItems.Clear();
+            EndDeleteSelection();
         }
 
         private void UndoDeleteButton_Click(object sender, RoutedEventArgs e)
@@ -435,10 +476,25 @@ namespace CaptureTool
             {
                 if (value != null)
                 {
+                    if (_Photos != null)
+                        foreach (var photo in _Photos.Where(p => p != null).Distinct())
+                            photo.PropertyChanged -= Photo_PropertyChanged;
                     _Photos = value;
+                    foreach (var photo in _Photos.Where(p => p != null).Distinct())
+                        photo.PropertyChanged += Photo_PropertyChanged;
                     RaisePropertyChanged();
+                    RaisePropertyChanged(nameof(SelectedCountText));
                 }
             }
+        }
+
+        public string SelectedCountText => string.Format("選択中：{0}枚",
+            _Photos == null ? 0 : _Photos.Count(photo => photo != null && photo.CheckBoxIsChecked == true));
+
+        private void Photo_PropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(Photo.CheckBoxIsChecked))
+                RaisePropertyChanged(nameof(SelectedCountText));
         }
 
         private bool _EnableCheckBox;
@@ -447,10 +503,16 @@ namespace CaptureTool
             get => _EnableCheckBox;
             set
             {
+                if (_EnableCheckBox == value) return;
                 _EnableCheckBox = value;
                 RaisePropertyChanged();
+                RaisePropertyChanged(nameof(DeleteModeVisibility));
+                RaisePropertyChanged(nameof(NormalModeVisibility));
             }
         }
+
+        public Visibility DeleteModeVisibility => EnableCheckBox ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility NormalModeVisibility => EnableCheckBox ? Visibility.Collapsed : Visibility.Visible;
 
         private bool _inlineMode;
         public bool InlineMode

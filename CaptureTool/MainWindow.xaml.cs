@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -1364,6 +1364,7 @@ namespace CaptureTool
                         return;
                     }
                     switched = true;
+                    imageGridWindow?.EndDeleteSelection();
                     if (isNoFileMode)
                         ChangeNoFileMode(true);
                     WorkSheetSelect.SelectedIndex = 0;
@@ -1403,6 +1404,7 @@ namespace CaptureTool
                         return;
                     }
                     switched = true;
+                    imageGridWindow?.EndDeleteSelection();
                     if (isNoFileMode)
                         ChangeNoFileMode(true);
                     WorkSheetSelect.SelectedIndex = 0;
@@ -1573,6 +1575,7 @@ namespace CaptureTool
             settings.WorkSheets.TryGetValue(previousPosition, out string previousName);
             if (!closedXML.OpenWorkBook())
                 return;
+            imageGridWindow?.EndDeleteSelection();
 
             int index = string.IsNullOrEmpty(previousName) ? -1 :
                 settings.WorkSheets.Values.ToList().IndexOf(previousName);
@@ -1832,8 +1835,13 @@ namespace CaptureTool
 
         private void deleteImageListButton_Click(object sender, RoutedEventArgs e)
         {
-            // 削除専用の別ウィンドウは開かず、共通の画像一覧へ移動する。
-            viewImageListButton_Click(sender, e);
+            EnqueueWorkbookOperation(() =>
+            {
+                if (!closedXML.HasWorkbook || !settings.TryGetSelectedWorkSheet(out var selectedSheet))
+                    return;
+                OpenImageGridForCurrentSheet();
+                imageGridWindow.BeginDeleteSelection();
+            });
         }
 
 
@@ -1847,15 +1855,20 @@ namespace CaptureTool
 
         private void DeleteImagesFromGrid(ImageGridWindow grid, Photo[] requestedPhotos)
         {
+            if (grid == null) return;
+            bool selectionRequest = grid.IsDeleteSelectionMode;
+            int selectionVersion = grid.DeleteSelectionVersion;
             EnqueueWorkbookOperation(() =>
             {
-                if (grid == null || !ReferenceEquals(grid, imageGridWindow) ||
+                if (grid.DeleteSelectionVersion != selectionVersion ||
+                    !ReferenceEquals(grid, imageGridWindow) ||
                     grid.IsClosedForEditing || closedXML == null || !closedXML.HasWorkbook ||
                     grid.ActiveSheetName != closedXML.CurrentWorksheetName || requestedPhotos == null)
                     return;
                 Photo[] selected = requestedPhotos.Distinct().ToArray();
-                if (selected.Length == 0 || selected.Any(photo => photo == null || !grid.Photos.Contains(photo)))
-                    throw new InvalidOperationException("画像一覧が変更されました。削除対象を選び直してください。");
+                if (selected.Length == 0 || selected.Any(photo => photo == null ||
+                    !grid.Photos.Contains(photo) || (selectionRequest && photo.CheckBoxIsChecked != true)))
+                    throw new InvalidOperationException("画像一覧または選択状態が変更されました。削除対象を選び直してください。");
 
                 string labels = string.Join("、", selected.Take(8).Select(photo => "No." + photo.Caption));
                 if (selected.Length > 8) labels += " ほか";
@@ -1882,7 +1895,11 @@ namespace CaptureTool
                     mask[entry.Index] = true;
                 }
 
-                try { closedXML.DeleteImagesWithUndo(mask); }
+                try
+                {
+                    closedXML.DeleteImagesWithUndo(mask);
+                    if (selectionRequest) grid.EndDeleteSelection();
+                }
                 finally
                 {
                     if (ReferenceEquals(grid, imageGridWindow) && closedXML.HasWorkbook)
