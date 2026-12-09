@@ -1612,7 +1612,7 @@ namespace CaptureTool
                 bool switched = false;
                 try
                 {
-                    if (!closedXML.OpenWorkBook())
+                    if (!closedXML.OpenWorkBook(this))
                     {
                         settings.FileName = previousPath;
                         return;
@@ -1829,7 +1829,7 @@ namespace CaptureTool
         {
             int previousPosition = closedXML.CurrentWorksheetPosition;
             settings.WorkSheets.TryGetValue(previousPosition, out string previousName);
-            if (!closedXML.OpenWorkBook())
+            if (!closedXML.OpenWorkBook(this))
                 return;
             imageGridWindow?.EndDeleteSelection();
 

@@ -34,7 +34,8 @@ namespace CaptureTool
 
         public static bool ExcelFileSelect(Window owner, Settings settings)
         {
-            OpenFileDialog openFileDialog = CreateExcelFileDialog();
+            // メイン画面の「開く」は既存ファイル専用。不存在は標準ダイアログ内で警告する。
+            OpenFileDialog openFileDialog = CreateExcelFileDialog(allowNewFile: false);
             if (openFileDialog.ShowDialog(owner) == true)
             {
                 Debug.WriteLine(openFileDialog.FileName);
@@ -45,7 +46,8 @@ namespace CaptureTool
         }
         public static bool ExcelFileSelect(Settings settings)
         {
-            OpenFileDialog openFileDialog = CreateExcelFileDialog();
+            // 起動時・一括処理後は、従来どおり存在しない名前からの新規作成を許可する。
+            OpenFileDialog openFileDialog = CreateExcelFileDialog(allowNewFile: true);
             if (openFileDialog.ShowDialog() == true)
             {
                 Debug.WriteLine(openFileDialog.FileName);
@@ -76,13 +78,13 @@ namespace CaptureTool
             };
         }
 
-        private static OpenFileDialog CreateExcelFileDialog()
+        private static OpenFileDialog CreateExcelFileDialog(bool allowNewFile)
         {
             return new OpenFileDialog()
             {
                 Filter = "Excel文書(.xlsx)|*.xlsx|マクロ付きExcel文書(.xlsm)|*.xlsm|すべてのファイル|*.*",
-                CheckFileExists = false,
-                Title = "開く　または　新規作成"
+                CheckFileExists = !allowNewFile,
+                Title = allowNewFile ? "開く　または　新規作成" : "既存のExcelファイルを開く"
             };
         }
     }

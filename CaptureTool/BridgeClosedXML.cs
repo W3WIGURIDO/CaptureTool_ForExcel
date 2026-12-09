@@ -753,10 +753,27 @@ namespace CaptureTool
             }
         }
 
+        // 既存の引数なし呼出しは維持する。
         public bool OpenWorkBook()
         {
-            if (!File.Exists(settings.FileName))
+            return OpenWorkBook(null);
+        }
+
+        public bool OpenWorkBook(Window owner)
+        {
+            string path = settings.FileName;
+            if (!File.Exists(path))
+            {
+                // File.Existsは不存在だけでなくアクセス不能・不正なパスでもfalseを返す。
+                // ダイアログ確定後の削除・移動も無通知で終わらせない。
+                ShowWorkbookOpenMessage(owner,
+                    "指定されたExcelファイルが見つからないか、アクセスできません。\n\n" +
+                    "ファイル：" + (string.IsNullOrWhiteSpace(path) ? "（未指定）" : path) +
+                    "\n\nファイルの場所とアクセス権を確認してください。" +
+                    "\n新しいブックを作成する場合は、メイン画面の「新規作成」を使用してください。",
+                    MessageBoxImage.Warning);
                 return false;
+            }
 
             XLWorkbook nextWorkbook = null;
             XLWorkbook previousWorkbook = workbook;
@@ -764,7 +781,7 @@ namespace CaptureTool
             bool previousHasSavedFile = hasSavedFile;
             try
             {
-                nextWorkbook = new XLWorkbook(settings.FileName);
+                nextWorkbook = new XLWorkbook(path);
                 workbook = nextWorkbook;
                 worksheet = workbook.Worksheet(1);
                 bottomRowCache.Clear();
@@ -789,9 +806,18 @@ namespace CaptureTool
                 oneShotRows.Clear();
                 if (workbook != null)
                     SetWorkSheetsDictionary();
-                MessageBox.Show(ex.Message);
+                ShowWorkbookOpenMessage(owner, ex.Message, MessageBoxImage.Error);
                 return false;
             }
+        }
+
+        private static void ShowWorkbookOpenMessage(Window owner, string message, MessageBoxImage image)
+        {
+            const string title = "Excelファイルを開けません";
+            if (owner == null)
+                MessageBox.Show(message, title, MessageBoxButton.OK, image);
+            else
+                MessageBox.Show(owner, message, title, MessageBoxButton.OK, image);
         }
 
         public bool CreateNewBook()
