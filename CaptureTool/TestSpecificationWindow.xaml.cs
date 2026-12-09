@@ -1,4 +1,4 @@
-using Microsoft.Win32;
+﻿using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Input;
 using System.Windows.Threading;
 
 namespace CaptureTool
@@ -48,6 +49,51 @@ namespace CaptureTool
         }
     }
 
+    // 検索に一致しない選択中項目も表示し、説明と左ペインの選択を一致させる。
+    internal sealed class SpecificationListEntry
+    {
+        public SpecificationItem Item { get; private set; }
+        public string Display => Item.Display;
+        public string FilterNote { get; private set; }
+
+        internal SpecificationListEntry(SpecificationItem item, string filterNote)
+        {
+            Item = item;
+            FilterNote = filterNote ?? "";
+        }
+    }
+
+    // ドラッグ中の同一プロセスのデータだけを受け付ける。説明の選択状態は持ち込まない。
+    internal sealed class DescriptionDragData
+    {
+        internal const string Format = "CaptureTool.DescriptionPart.1";
+        internal static DescriptionDragData Current;
+        internal readonly string Text;
+        internal readonly string Token = Guid.NewGuid().ToString("N");
+
+        internal DescriptionDragData(string text) { Text = text ?? ""; }
+
+        internal static bool TryRead(IDataObject data, out DescriptionDragData value)
+        {
+            value = null;
+            if (Current == null || data == null) return false;
+            try
+            {
+                if (!data.GetDataPresent(Format, false)) return false;
+                string token = data.GetData(Format, false) as string;
+                if (!string.Equals(token, Current.Token, StringComparison.Ordinal)) return false;
+                value = Current;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("説明ドラッグデータの読取失敗: " + ex);
+                value = null;
+                return false;
+            }
+        }
+    }
+
     internal sealed class DescriptionSnapshot
     {
         public string Text;
@@ -79,6 +125,14 @@ namespace CaptureTool
         internal bool IsSettingsDialogOpen { get; private set; }
         public event Action<string> WarningChanged;
         public event Action<string> CaptureStatusChanged;
+        internal event Func<int, Task> CaptureSheetChangeRequested;
+        private bool syncingCaptureSheets;
+        private int confirmedCaptureSheetPosition;
+        private List<KeyValuePair<int, string>> captureSheets = new List<KeyValuePair<int, string>>();
+        private FrameworkElement descriptionDragSource;
+        private DescriptionPart descriptionDragPart;
+        private Point descriptionDragStart;
+        private string lastLoadStatus = "";
 
         public TestSpecificationWindow(Settings value)
         {
@@ -90,7 +144,11 @@ namespace CaptureTool
                 noticeTimer.Stop();
                 noticeBorder.Visibility = Visibility.Collapsed;
             };
-            Closed += (sender, args) => noticeTimer.Stop();
+            Closed += (sender, args) =>
+            {
+                noticeTimer.Stop();
+                ResetDescriptionDrag();
+            };
 
             string loadError;
             preferences = SpecificationPreferences.Load(out loadError);
@@ -103,6 +161,8 @@ namespace CaptureTool
             clearAfterCaptureCheck.IsChecked = preferences.ClearAfterCapture;
             clearAfterCaptureCheck.IsEnabled = advanceCheck.IsChecked != true;
             restoringPreferences = false;
+            UpdateSelectionOptionsToolTip();
+            UpdateLoadToolTip();
             Closing += (s, e) => { if (!allowClose) { e.Cancel = true; Hide(); } };
             RefreshStatus();
         }
@@ -161,6 +221,13 @@ namespace CaptureTool
         {
             if (loading || IsSettingsDialogOpen) return;
             var menu = new ContextMenu { PlacementTarget = recentButton };
+            menu.Items.Add(new MenuItem
+            {
+                Header = "現在の読込情報",
+                IsEnabled = false,
+                ToolTip = recentButton.ToolTip
+            });
+            menu.Items.Add(new Separator());
             if (preferences.Recent.Count == 0)
             {
                 menu.Items.Add(new MenuItem { Header = "履歴はありません", IsEnabled = false });
@@ -240,7 +307,7 @@ namespace CaptureTool
                 updating = false;
                 UpdateItemList();
                 SyncSheet(currentSheet, true);
-                fileText.Text = "読込済：" + System.IO.Path.GetFileName(activePath);
+                Title = "試験項目 - " + System.IO.Path.GetFileName(activePath);
                 string notes = result.MissingNumber > 0 ? " ⚠ 番号未設定 " + result.MissingNumber + "件。" : "";
                 if (result.UnsupportedNumberFormats > 0)
                     notes += " ⚠ 番号の表示書式を確認してください：" + result.UnsupportedNumberFormats + "件。";
@@ -301,10 +368,18 @@ namespace CaptureTool
             var filtered = active == null ? new List<SpecificationItem>() :
                 active.Items.Where(x => text.Length == 0 ||
                     x.Display.IndexOf(text, StringComparison.CurrentCultureIgnoreCase) >= 0).ToList();
+            bool pinned = currentItem != null && active != null && active.Items.Contains(currentItem) &&
+                          !filtered.Contains(currentItem);
+            if (pinned) filtered.Insert(0, currentItem);
+            var entries = filtered.Select(x => new SpecificationListEntry(x,
+                pinned && ReferenceEquals(x, currentItem) ? "選択中（検索条件の対象外）" : "")).ToList();
             updating = true;
-            itemList.ItemsSource = filtered;
-            itemList.SelectedItem = filtered.Contains(currentItem) ? currentItem : null;
-            updating = false;
+            try
+            {
+                itemList.ItemsSource = entries;
+                itemList.SelectedItem = entries.FirstOrDefault(x => ReferenceEquals(x.Item, currentItem));
+            }
+            finally { updating = false; }
         }
 
         private void Search_Changed(object sender, TextChangedEventArgs e)
@@ -312,9 +387,8 @@ namespace CaptureTool
 
         private void Item_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (updating || !(itemList.SelectedItem is SpecificationItem item)) return;
-            SetItem(item);
-            currentStatus.Text = "手動選択：" + item.Display;
+            if (updating || !(itemList.SelectedItem is SpecificationListEntry entry)) return;
+            SetItem(entry.Item);
             if (warningReason.Length > 0) SetMatchWarning(warningReason);
         }
 
@@ -323,21 +397,61 @@ namespace CaptureTool
             if (ReferenceEquals(currentItem, item)) return;
             currentItem = item;
             version++;
-            currentStatus.Text = item == null ? "試験項目：未選択" : "試験項目：" + item.Display;
             RebuildParts();
             // 説明の分解設定変更時ではなく、試験項目が切り替わったときだけ適用する。
             if (item != null && selectFirstOnItemChangeCheck.IsChecked == true && parts.Count > 0)
                 parts[0].IsChecked = true;
-            updating = true;
-            itemList.SelectedItem = item;
-            updating = false;
+            UpdateItemList();
+            if (itemList.SelectedItem != null)
+                itemList.ScrollIntoView(itemList.SelectedItem);
+        }
+
+        internal void SetCaptureSheets(IEnumerable<KeyValuePair<int, string>> sheets,
+            int position, bool available, bool pending)
+        {
+            var next = available && sheets != null ? sheets.ToList() : new List<KeyValuePair<int, string>>();
+            if (next.Count == 0) next.Add(new KeyValuePair<int, string>(0, "未選択"));
+            syncingCaptureSheets = true;
+            try
+            {
+                if (!captureSheets.SequenceEqual(next))
+                {
+                    captureSheets = next;
+                    captureSheetSelect.ItemsSource = captureSheets;
+                }
+                confirmedCaptureSheetPosition = position;
+                captureSheetSelect.SelectedValue = available ? position : 0;
+                captureSheetSelect.IsEnabled = available && !pending;
+                sheetChangeStatus.Text = pending ? "切替中…" : available ? "" : "未選択";
+            }
+            finally { syncingCaptureSheets = false; }
+        }
+
+        private async void CaptureSheet_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (syncingCaptureSheets || !(captureSheetSelect.SelectedValue is int position) ||
+                position == confirmedCaptureSheetPosition) return;
+            if (IsSettingsDialogOpen)
+            {
+                syncingCaptureSheets = true;
+                try { captureSheetSelect.SelectedValue = confirmedCaptureSheetPosition; }
+                finally { syncingCaptureSheets = false; }
+                return;
+            }
+            var change = CaptureSheetChangeRequested;
+            if (change == null) return;
+            try { await change(position); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("キャプチャ先シート切替失敗: " + ex);
+                SetActionStatus("⚠ シートを切り替えられません：" + ex.Message);
+            }
         }
 
         public void SyncSheet(string sheetName, bool force = false)
         {
             if (!force && currentSheet == sheetName) return;
             currentSheet = sheetName;
-            sheetStatus.Text = "キャプチャ側シート：" + (sheetName ?? "未選択");
             if (active == null) { SetMatchWarning(""); return; }
             var numbers = SpecificationReader.FindNumbers(sheetName ?? "");
             if (numbers.Count == 0)
@@ -363,9 +477,8 @@ namespace CaptureTool
                 return;
             }
             SetItem(found);
-            currentStatus.Text = "自動選択：" + found.Display;
             if (matching.Count > 1 || matchingNumbers > 1)
-                SetMatchWarning("⚠ シート「" + sheetName + "」は複数一致します。自動選択では最初の一致「" +
+                SetMatchWarning("⚠ シート「" + sheetName + "」は複数一致します。最初の一致「" +
                     match + "」、仕様書の先頭（行 " + found.Row + "）を使用します。");
             else SetMatchWarning("");
         }
@@ -414,8 +527,105 @@ namespace CaptureTool
             preferences.ClearAfterCapture = clearAfterCaptureCheck.IsChecked == true;
             SavePreferences();
             version++;
+            UpdateSelectionOptionsToolTip();
             RefreshStatus();
         }
+
+        private void SelectionOptions_Click(object sender, RoutedEventArgs e)
+        {
+            selectionOptionsButton.ContextMenu.PlacementTarget = selectionOptionsButton;
+            selectionOptionsButton.ContextMenu.IsOpen = true;
+        }
+
+        private void UpdateSelectionOptionsToolTip()
+        {
+            selectionOptionsButton.ToolTip =
+                "項目切替時に最初の説明を選択：" + (selectFirstOnItemChangeCheck.IsChecked ? "オン" : "オフ") +
+                "\n撮影後に次の説明を選択：" + (advanceCheck.IsChecked ? "オン" : "オフ") +
+                "\n撮影後に説明の選択を解除：" +
+                (advanceCheck.IsChecked ? "次の説明への移動を優先" : clearAfterCaptureCheck.IsChecked ? "オン" : "オフ");
+        }
+
+        private void UpdateLoadToolTip()
+        {
+            recentButton.ToolTip = "現在表示中：" + (activePath ?? "未読込") +
+                "\n最終通知：" + (lastLoadStatus.Length == 0 ? "なし" : lastLoadStatus) +
+                "\n最近の仕様書は、そのときの取込設定で再読込します。";
+        }
+
+        // マウスのチェック切替はボタンを離すまで保留する。
+        // ドラッグへ移行した場合はクリック扱いにせず、元のチェック状態を保持する。
+        private void Description_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!(sender is FrameworkElement row) || !(row.DataContext is DescriptionPart part))
+                return;
+            ResetDescriptionDrag();
+            descriptionDragSource = row;
+            descriptionDragPart = part;
+            descriptionDragStart = e.GetPosition(row);
+            var check = row is Panel panel ? panel.Children.OfType<CheckBox>().FirstOrDefault() : null;
+            check?.Focus();
+            row.CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void Description_PreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (descriptionDragSource == null || descriptionDragPart == null ||
+                e.LeftButton != MouseButtonState.Pressed) return;
+            Point point = e.GetPosition(descriptionDragSource);
+            if (Math.Abs(point.X - descriptionDragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(point.Y - descriptionDragStart.Y) < SystemParameters.MinimumVerticalDragDistance)
+                return;
+            if (loading || IsSettingsDialogOpen || !parts.Contains(descriptionDragPart)) return;
+            var row = descriptionDragSource;
+            var payload = new DescriptionDragData(descriptionDragPart.Text);
+            ResetDescriptionDrag();
+            var data = new DataObject();
+            // HWNDをまたぐOLE転送では文字列トークンだけを渡し、説明本文はプロセス内で保持する。
+            data.SetData(DescriptionDragData.Format, payload.Token);
+            DescriptionDragData.Current = payload;
+            try
+            {
+                e.Handled = true;
+                DragDrop.DoDragDrop(row, data, DragDropEffects.Copy);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("説明ドラッグ失敗: " + ex);
+                SetActionStatus("⚠ 説明をドラッグできません：" + ex.Message);
+            }
+            finally { DescriptionDragData.Current = null; ResetDescriptionDrag(); }
+        }
+
+        private void Description_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            var row = descriptionDragSource;
+            var part = descriptionDragPart;
+            if (row == null || part == null) return;
+            Point point = e.GetPosition(row);
+            bool inside = point.X >= 0 && point.Y >= 0 &&
+                          point.X <= row.ActualWidth && point.Y <= row.ActualHeight;
+            ResetDescriptionDrag();
+            if (inside && parts.Contains(part)) part.IsChecked = !part.IsChecked;
+            e.Handled = true;
+        }
+
+        private void Description_LostMouseCapture(object sender, MouseEventArgs e)
+        {
+            descriptionDragSource = null;
+            descriptionDragPart = null;
+        }
+
+        private void ResetDescriptionDrag()
+        {
+            var row = descriptionDragSource;
+            descriptionDragSource = null;
+            descriptionDragPart = null;
+            if (row != null && row.IsMouseCaptured) row.ReleaseMouseCapture();
+        }
+
+        internal void NotifyDescriptionDropResult(string message) { SetActionStatus(message); }
 
         private void ShowPersistenceWarning(string message)
         {
@@ -463,8 +673,8 @@ namespace CaptureTool
 
         private void ShowLoadStatus(string text)
         {
-            // 長い通知や表示時間終了後の内容はファイル名のツールチップで確認できる。
-            fileText.ToolTip = "現在表示中：" + (activePath ?? "未読込") + "\n最終通知：" + text;
+            lastLoadStatus = text ?? "";
+            UpdateLoadToolTip();
             ShowNotice(text);
         }
 

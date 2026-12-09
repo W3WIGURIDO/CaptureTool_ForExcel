@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -28,12 +28,19 @@ namespace CaptureTool
         private bool closeRequested;
         private bool isClosedForEditing;
         private Photo[] pendingPhotos;
+        private bool pendingPhotosFromCapture;
+        private bool pendingScrollToBottom;
+        private int photoRefreshVersion;
         private int photoSourceVersion;
+        internal Func<bool> CaptureAutoUpdateEnabled { get; set; }
+        private readonly System.Windows.Threading.DispatcherTimer descriptionDropNoticeTimer =
+            new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private int deleteSelectionVersion;
         public int DeleteSelectionVersion => deleteSelectionVersion;
         public bool IsDeleteSelectionMode => imageGridSource.EnableCheckBox;
         public string ActiveSheetName { get; private set; }
         public bool IsClosedForEditing => isClosedForEditing;
+        internal bool IsCloseRequested => closeRequested;
         private readonly System.Windows.Threading.DispatcherTimer savedStatusTimer =
             new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         public event Action<Photo> EditDescriptionRequested;
@@ -41,6 +48,7 @@ namespace CaptureTool
         public event Action<ImageGridWindow> InlineCloseRequested;
         public event Action<ImageGridWindow, Photo[]> DeleteImagesRequested;
         public event Action<ImageGridWindow> UndoDeleteRequested;
+        public event Action<ImageGridWindow, Photo, string> DescriptionDropRequested;
 
         public void SetUndoAvailability(bool available)
         {
@@ -60,7 +68,23 @@ namespace CaptureTool
                         photo.StatusText = string.Empty;
             };
             Closing += ImageGridWindow_Closing;
-            Closed += (sender, args) => { isClosedForEditing = true; savedStatusTimer.Stop(); };
+            descriptionDropNoticeTimer.Tick += (sender, args) =>
+            {
+                descriptionDropNoticeTimer.Stop();
+                descriptionDropNoticeBorder.Visibility = Visibility.Collapsed;
+            };
+            Closed += (sender, args) =>
+            {
+                isClosedForEditing = true;
+                savedStatusTimer.Stop();
+                descriptionDropNoticeTimer.Stop();
+                CancelPendingRefreshAndScroll();
+            };
+            IsVisibleChanged += (sender, args) =>
+            {
+                if (IsVisible && pendingScrollToBottom && pendingPhotos == null)
+                    ScheduleScrollToBottom();
+            };
         }
 
         public void SetInlineMode(bool enabled)
@@ -79,7 +103,7 @@ namespace CaptureTool
             if (ActiveSheetName != null && ActiveSheetName != sheetName)
                 EndDeleteSelection();
             photoSourceVersion++;
-            pendingPhotos = null;
+            CancelPendingRefreshAndScroll();
             savedStatusTimer.Stop();
             imagePopupGrid.Visibility = Visibility.Hidden;
             imagePopup.Source = null;
@@ -93,7 +117,7 @@ namespace CaptureTool
         {
             EndDeleteSelection();
             photoSourceVersion++;
-            pendingPhotos = null;
+            CancelPendingRefreshAndScroll();
             savedStatusTimer.Stop();
             imagePopupGrid.Visibility = Visibility.Hidden;
             imagePopup.Source = null;
@@ -114,20 +138,23 @@ namespace CaptureTool
                    a.PictureName == b.PictureName;
         }
 
-        public void SetPhotos(Photo[] photos)
+        public void SetPhotos(Photo[] photos, bool scrollToBottom = false)
         {
             if (photos == null || isClosedForEditing ||
                 (ActiveSheetName != null &&
                  photos.Any(p => p.Entry == null || p.Entry.SheetName != ActiveSheetName)))
                 return;
+            photoRefreshVersion++;
+            pendingScrollToBottom |= scrollToBottom;
             // 配列を差し替えるとWPFがTextBoxを作り直す。入力中は最新の更新だけ保留する。
-            if (Keyboard.FocusedElement is TextBox activeEditor &&
-                activeEditor.DataContext is Photo activePhoto && Photos.Contains(activePhoto))
+            if (HasFocusedDescriptionEditor())
             {
                 pendingPhotos = photos;
+                pendingPhotosFromCapture = scrollToBottom;
                 return;
             }
             pendingPhotos = null;
+            pendingPhotosFromCapture = false;
             // 自動更新では写真とTextBoxを可能な限り再利用し、未確定の内容を保持する。
             var existing = Photos.Where(p => p.Entry != null)
                 .GroupBy(p => p.Entry.Index)
@@ -154,6 +181,121 @@ namespace CaptureTool
                 photo.StatusText = "画像が変更されました";
                 photo.StatusDetail = "編集中の説明を保持しています。対象画像を確認してください。";
             }
+            if (pendingScrollToBottom) ScheduleScrollToBottom();
+        }
+
+        private bool HasFocusedDescriptionEditor()
+        {
+            return Keyboard.FocusedElement is TextBox editor &&
+                   editor.DataContext is Photo photo && Photos.Contains(photo);
+        }
+
+        private bool IsCaptureAutoUpdateEnabled()
+        {
+            return CaptureAutoUpdateEnabled == null || CaptureAutoUpdateEnabled();
+        }
+
+        private void CancelPendingRefreshAndScroll()
+        {
+            pendingPhotos = null;
+            pendingPhotosFromCapture = false;
+            pendingScrollToBottom = false;
+            photoRefreshVersion++;
+            foreach (var photo in Photos) photo.IsDescriptionDropTarget = false;
+        }
+
+        // レイアウトと一覧差替えの後に最下部へ移動する。選択・フォーカス・前面状態は変更しない。
+        private void ScheduleScrollToBottom()
+        {
+            int sourceVersion = photoSourceVersion;
+            int refreshVersion = photoRefreshVersion;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (isClosedForEditing || sourceVersion != photoSourceVersion ||
+                    refreshVersion != photoRefreshVersion || !pendingScrollToBottom)
+                    return;
+                if (!IsCaptureAutoUpdateEnabled())
+                {
+                    pendingScrollToBottom = false;
+                    return;
+                }
+                if (!IsVisible || pendingPhotos != null || HasFocusedDescriptionEditor()) return;
+                photoListView.UpdateLayout();
+                var scroll = FindVisualChild<ScrollViewer>(photoListView);
+                if (scroll == null) return;
+                scroll.ScrollToEnd();
+                pendingScrollToBottom = false;
+            }), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
+        private static T FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+        {
+            if (parent == null) return null;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is T found) return found;
+                var nested = FindVisualChild<T>(child);
+                if (nested != null) return nested;
+            }
+            return null;
+        }
+
+        internal void ShowDescriptionDropNotice(string message)
+        {
+            if (isClosedForEditing) return;
+            descriptionDropNoticeTimer.Stop();
+            descriptionDropNoticeText.Text = message ?? "";
+            descriptionDropNoticeBorder.Visibility = Visibility.Visible;
+            descriptionDropNoticeTimer.Start();
+        }
+
+        private bool CanAcceptDescriptionDrop(Photo photo)
+        {
+            return !isClosedForEditing && !closeRequested && !IsDeleteSelectionMode &&
+                   photo != null && photo.Entry != null && Photos.Contains(photo) &&
+                   photo.Entry.SheetName == ActiveSheetName &&
+                   !photo.HasDirtyDescription && !photo.IsCommitPending;
+        }
+
+        private void Description_DragOver(object sender, DragEventArgs e)
+        {
+            var photo = (sender as FrameworkElement)?.DataContext as Photo;
+            DescriptionDragData payload;
+            bool allowed = DescriptionDragData.TryRead(e.Data, out payload) &&
+                           (e.AllowedEffects & DragDropEffects.Copy) != 0 &&
+                           DescriptionDropRequested != null && CanAcceptDescriptionDrop(photo);
+            if (photo != null) photo.IsDescriptionDropTarget = allowed;
+            e.Effects = allowed ? DragDropEffects.Copy : DragDropEffects.None;
+            // TextBoxの標準テキストドロップを含め、外部データでは説明を書き換えない。
+            e.Handled = true;
+        }
+
+        private void Description_DragLeave(object sender, DragEventArgs e)
+        {
+            var photo = (sender as FrameworkElement)?.DataContext as Photo;
+            if (photo != null) photo.IsDescriptionDropTarget = false;
+            e.Handled = true;
+        }
+
+        private void Description_Drop(object sender, DragEventArgs e)
+        {
+            var photo = (sender as FrameworkElement)?.DataContext as Photo;
+            if (photo != null) photo.IsDescriptionDropTarget = false;
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            DescriptionDragData payload;
+            if (!DescriptionDragData.TryRead(e.Data, out payload)) return;
+            if (!CanAcceptDescriptionDrop(photo) || DescriptionDropRequested == null)
+            {
+                ShowDescriptionDropNotice(IsDeleteSelectionMode
+                    ? "⚠ 選択削除モードでは説明を追加できません。"
+                    : "⚠ 対象画像の説明が編集中・反映待ち、または対象画像が変更されています。内容を確定してから再度ドロップしてください。");
+                return;
+            }
+            // Copyは受付を示す。ブック反映・ファイル保存の完了は後から状態表示する。
+            e.Effects = DragDropEffects.Copy;
+            DescriptionDropRequested?.Invoke(this, photo, payload.Text);
         }
 
         private void ImageGridWindow_Closing(object sender, CancelEventArgs e)
@@ -189,14 +331,25 @@ namespace CaptureTool
             if (pendingPhotos != null)
             {
                 Photo[] latest = pendingPhotos;
-                int version = photoSourceVersion;
+                bool captureUpdate = pendingPhotosFromCapture;
+                int sourceVersion = photoSourceVersion;
+                int refreshVersion = photoRefreshVersion;
                 pendingPhotos = null;
+                pendingPhotosFromCapture = false;
                 Dispatcher.BeginInvoke(new Action(() =>
                 {
-                    if (version == photoSourceVersion)
-                        SetPhotos(latest);
+                    if (sourceVersion != photoSourceVersion || refreshVersion != photoRefreshVersion ||
+                        isClosedForEditing) return;
+                    if (captureUpdate && !IsCaptureAutoUpdateEnabled())
+                    {
+                        pendingScrollToBottom = false;
+                        return;
+                    }
+                    SetPhotos(latest, captureUpdate);
                 }), System.Windows.Threading.DispatcherPriority.Background);
             }
+            else if (pendingScrollToBottom)
+                ScheduleScrollToBottom();
         }
 
         private void InlineDescription_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -303,7 +456,7 @@ namespace CaptureTool
         {
             if (ActiveSheetName == null) return;
             photoSourceVersion++;
-            pendingPhotos = null; // 旧名で作られた更新が後から実行されないようにする。
+            CancelPendingRefreshAndScroll(); // 旧名で作られた更新が後から実行されないようにする。
             foreach (var photo in Photos)
                 if (photo.Entry != null) photo.Entry.SheetName = sheetName;
             ActiveSheetName = sheetName;
@@ -411,6 +564,17 @@ namespace CaptureTool
         private string _draftDescription = string.Empty;
         private string _statusText = string.Empty;
         private string _statusDetail = string.Empty;
+        private bool _isDescriptionDropTarget;
+        public bool IsDescriptionDropTarget
+        {
+            get => _isDescriptionDropTarget;
+            set
+            {
+                if (_isDescriptionDropTarget == value) return;
+                _isDescriptionDropTarget = value;
+                RaisePropertyChanged();
+            }
+        }
         public bool IsCommitPending { get; set; }
         public bool CommitAgain { get; set; }
         public bool IsWorkbookUnsaved { get; set; }
@@ -636,6 +800,81 @@ namespace CaptureTool
             return new ImageGridSource() { Photos = photos, EnableCheckBox = enableCheckBox, SelectionVisibility = selectionVisibility };
         }
     }
+    internal enum DescriptionDropAction { Cancel, Append, Replace }
+
+    internal sealed class DescriptionDropChoiceWindow : Window
+    {
+        internal DescriptionDropAction SelectedAction { get; private set; }
+
+        internal DescriptionDropChoiceWindow(string existing, string added)
+        {
+            SelectedAction = DescriptionDropAction.Cancel;
+            Title = "既存の説明への反映方法";
+            Width = 560;
+            Height = 400;
+            MinWidth = 400;
+            MinHeight = 280;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            var layout = new Grid { Margin = new Thickness(10) };
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition());
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition());
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.Children.Add(new TextBlock { Text = "現在の説明", FontWeight = FontWeights.SemiBold });
+            var before = MakePreview(existing);
+            Grid.SetRow(before, 1);
+            layout.Children.Add(before);
+            var label = new TextBlock
+            {
+                Text = "ドロップした説明（追加は末尾へ、置き換えは現在の説明全体を変更）",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 8, 0, 3)
+            };
+            Grid.SetRow(label, 2);
+            layout.Children.Add(label);
+            var incoming = MakePreview(added);
+            Grid.SetRow(incoming, 3);
+            layout.Children.Add(incoming);
+            var buttons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 10, 0, 0)
+            };
+            var append = new Button { Content = "追加", MinWidth = 85, Padding = new Thickness(8, 4, 8, 4) };
+            append.Click += (sender, args) => { SelectedAction = DescriptionDropAction.Append; DialogResult = true; };
+            var replace = new Button
+            {
+                Content = "置き換え", MinWidth = 85, Padding = new Thickness(8, 4, 8, 4),
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            replace.Click += (sender, args) => { SelectedAction = DescriptionDropAction.Replace; DialogResult = true; };
+            var cancel = new Button
+            {
+                Content = "キャンセル", MinWidth = 95, Padding = new Thickness(8, 4, 8, 4),
+                Margin = new Thickness(6, 0, 0, 0), IsCancel = true, IsDefault = true
+            };
+            buttons.Children.Add(append);
+            buttons.Children.Add(replace);
+            buttons.Children.Add(cancel);
+            Grid.SetRow(buttons, 4);
+            layout.Children.Add(buttons);
+            Content = layout;
+            Loaded += (sender, args) => cancel.Focus();
+        }
+
+        private static TextBox MakePreview(string text)
+        {
+            return new TextBox
+            {
+                Text = text ?? "", IsReadOnly = true, AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+        }
+    }
+
     // Excelの説明は複数行のセル文字列。既存の単一行StringInputWindowは変更しない。
     internal sealed class ImageDescriptionWindow : Window
     {

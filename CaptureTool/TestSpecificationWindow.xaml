@@ -1,4 +1,4 @@
-<Window x:Class="CaptureTool.TestSpecificationWindow"
+﻿<Window x:Class="CaptureTool.TestSpecificationWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:CaptureTool"
@@ -22,9 +22,6 @@
                         ToolTip="最近読み込んだ仕様書を、そのときの取込設定で再読込します。"
                         Padding="8,3" Margin="0,0,5,3"/>
                 <Button Content="分解設定…" Click="SplitSettings_Click" Padding="8,3" Margin="0,0,5,3"/>
-                <TextBlock x:Name="fileText" Text="試験仕様書：未読込" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis" MaxWidth="200"
-                           ToolTip="仕様書の読込状況"/>
             </WrapPanel>
             <TextBlock x:Name="persistenceStatus" TextWrapping="Wrap" Foreground="#8A5700"
                        Background="#FFFFE4" FontWeight="SemiBold" Margin="0,2"
@@ -34,23 +31,35 @@
                 BorderThickness="1" Padding="6" Margin="0,4" Visibility="Collapsed">
             <TextBlock x:Name="warningText" TextWrapping="Wrap" Foreground="#634500" FontWeight="SemiBold"/>
         </Border>
-        <Grid Margin="0,3,0,6">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel>
-                <TextBlock x:Name="sheetStatus" Text="キャプチャ側シート：未選択"
-                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                <TextBlock x:Name="currentStatus" Text="試験項目：未選択" FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-            </StackPanel>
-            <StackPanel Grid.Column="1" Margin="10,0,0,0">
-                <CheckBox x:Name="selectFirstOnItemChangeCheck" Content="項目切替時に最初の説明を選択"
-                          Checked="Options_Changed" Unchecked="Options_Changed" ToolTip="試験項目を手動または自動で切り替えたときに選択します。"/>
-                <CheckBox x:Name="advanceCheck" Content="撮影後に次の説明を選択"
-                          Margin="0,4,0,0" Checked="Options_Changed" Unchecked="Options_Changed"/>
-                <CheckBox x:Name="clearAfterCaptureCheck" Content="撮影後に説明の選択を解除"
-                          Margin="0,4,0,0" Checked="Options_Changed" Unchecked="Options_Changed"/>
-            </StackPanel>
-        </Grid>
+        <WrapPanel Margin="0,3,0,6" VerticalAlignment="Center">
+            <TextBlock Text="キャプチャ側シート：" VerticalAlignment="Center"/>
+            <!-- 選択を共通設定へ直接書き込まず、メイン画面の切替キューへ要求する。 -->
+            <ComboBox x:Name="captureSheetSelect" Width="210" IsEnabled="False"
+                      DisplayMemberPath="Value" SelectedValuePath="Key"
+                      SelectionChanged="CaptureSheet_SelectionChanged"
+                      VerticalAlignment="Center" Margin="0,0,5,2"
+                      ToolTip="{Binding SelectedItem.Value, RelativeSource={RelativeSource Self}}"
+                      AutomationProperties.Name="キャプチャ先ワークシート"/>
+            <TextBlock x:Name="sheetChangeStatus" Text="未選択" VerticalAlignment="Center"
+                       Foreground="#52677D" Margin="0,0,8,2"/>
+            <Button x:Name="selectionOptionsButton" Content="選択動作の設定 ▾"
+                    Click="SelectionOptions_Click" Padding="6,2" Margin="0,0,0,2">
+                <Button.ContextMenu>
+                    <ContextMenu>
+                        <MenuItem x:Name="selectFirstOnItemChangeCheck"
+                                  Header="項目切替時に最初の説明を選択"
+                                  IsCheckable="True" StaysOpenOnClick="True"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
+                        <MenuItem x:Name="advanceCheck" Header="撮影後に次の説明を選択"
+                                  IsCheckable="True" StaysOpenOnClick="True"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
+                        <MenuItem x:Name="clearAfterCaptureCheck" Header="撮影後に説明の選択を解除"
+                                  IsCheckable="True" StaysOpenOnClick="True"
+                                  Checked="Options_Changed" Unchecked="Options_Changed"/>
+                    </ContextMenu>
+                </Button.ContextMenu>
+            </Button>
+        </WrapPanel>
         </StackPanel>
         </ScrollViewer>
         <Grid Grid.Row="1">
@@ -74,7 +83,24 @@
                         </Style>
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
-                        <DataTemplate><TextBlock Text="{Binding Display}" TextWrapping="Wrap" Margin="3"/></DataTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="3">
+                                <TextBlock Text="{Binding Display}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding FilterNote}" FontSize="10" Foreground="#52677D"
+                                           TextWrapping="Wrap">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding FilterNote}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
             </Grid>
@@ -85,7 +111,7 @@
                           AutomationProperties.Name="試験項目一覧と説明一覧の幅を調整"/>
             <Grid Grid.Column="2" Margin="3,0,0,0">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                <TextBlock Text="説明（クリックで選択／解除）" FontWeight="SemiBold"/>
+                <TextBlock Text="説明（クリックで選択／解除・画像へドラッグで後入れ）" TextWrapping="Wrap" FontWeight="SemiBold"/>
                 <WrapPanel Grid.Row="1" Margin="0,4">
                     <Button Content="全選択" Click="SelectAll_Click" Margin="0,0,5,0"/>
                     <Button Content="選択解除" Click="ClearSelection_Click" Margin="0,0,5,0"/>
@@ -107,13 +133,20 @@
                         </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalContentAlignment="Stretch"
-                                          Padding="1,0" ToolTip="説明をクリックまたはSpaceで選択">
-                                    <CheckBox.Content>
-                                        <TextBlock Text="{Binding Text, Converter={StaticResource DescriptionDisplayConverter}}"
-                                                   TextWrapping="Wrap"/>
-                                    </CheckBox.Content>
-                                </CheckBox>
+                                <Grid Background="Transparent"
+                                      PreviewMouseLeftButtonDown="Description_PreviewMouseLeftButtonDown"
+                                      PreviewMouseMove="Description_PreviewMouseMove"
+                                      PreviewMouseLeftButtonUp="Description_PreviewMouseLeftButtonUp"
+                                      LostMouseCapture="Description_LostMouseCapture">
+                                    <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              HorizontalContentAlignment="Stretch" Padding="1,0"
+                                              ToolTip="クリックまたはSpaceで選択。ドラッグした説明1件を画像一覧の画像にドロップして後入れできます。">
+                                        <CheckBox.Content>
+                                            <TextBlock Text="{Binding Text, Converter={StaticResource DescriptionDisplayConverter}}"
+                                                       TextWrapping="Wrap"/>
+                                        </CheckBox.Content>
+                                    </CheckBox>
+                                </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>

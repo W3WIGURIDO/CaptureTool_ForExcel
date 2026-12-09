@@ -32,8 +32,8 @@ namespace CaptureTool
         public string Description;
         public string Display
         {
-            get { return string.Format("{0}  {1}  [行 {2}]",
-                string.IsNullOrEmpty(Number) ? "番号未設定" : Number, Name, Row); }
+            get { return string.Format("{0}  {1}",
+                string.IsNullOrEmpty(Number) ? "番号未設定" : Number, Name); }
         }
     }
 

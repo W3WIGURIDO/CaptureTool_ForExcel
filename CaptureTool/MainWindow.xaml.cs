@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -57,6 +57,8 @@ namespace CaptureTool
             imageGridWindow == null ? new ImageGridWindow[0] : new[] { imageGridWindow };
         private int appliedImageListDisplayModeIndex;
         private bool visibleAddSheetWindow = false;
+        private bool worksheetChangePending;
+        private bool descriptionDropDialogOpen;
         private double mainPageHeight = 330;
         private bool excelSettingsVisited;
 
@@ -158,6 +160,7 @@ namespace CaptureTool
                             ? System.Windows.Media.Brushes.DarkGoldenrod
                             : System.Windows.Media.Brushes.SlateGray;
                 };
+                window.CaptureSheetChangeRequested += position => RequestWorksheetChangeAsync(position, window);
                 window.PublishCaptureStatus();
                 SyncSpecificationTarget(true);
             }
@@ -166,9 +169,27 @@ namespace CaptureTool
             testSpecificationWindow.Activate();
         }
 
-        // キュー終了後に実際のブック・シートへ同期する。
+        // 両画面は、操作要求ではなく確定済みのブック・シートへ同期する。
         private void SyncSpecificationTarget(bool force = false)
         {
+            bool available = closedXML != null && closedXML.HasWorkbook;
+            int position = available ? closedXML.CurrentWorksheetPosition : 0;
+            revertingWorksheetSelection = true;
+            try
+            {
+                if (available && settings.WorkSheets != null)
+                {
+                    int index = settings.WorkSheets.Keys.ToList().IndexOf(position);
+                    if (index >= 0 && settings.WorkSheetsIndex != index)
+                        settings.WorkSheetsIndex = index;
+                }
+                if (WorkSheetSelect != null)
+                {
+                    WorkSheetSelect.SelectedValue = available ? (object)position : null;
+                    WorkSheetSelect.IsEnabled = available && !worksheetChangePending;
+                }
+            }
+            finally { revertingWorksheetSelection = false; }
             if (testSpecificationWindow == null) return;
             object identity = closedXML?.WorkbookIdentity;
             if (!ReferenceEquals(identity, specificationWorkbookIdentity))
@@ -176,8 +197,8 @@ namespace CaptureTool
                 specificationWorkbookIdentity = identity;
                 force = true;
             }
-            testSpecificationWindow.SyncSheet(
-                closedXML != null && closedXML.HasWorkbook ? closedXML.CurrentWorksheetName : null, force);
+            testSpecificationWindow.SetCaptureSheets(settings.WorkSheets, position, available, worksheetChangePending);
+            testSpecificationWindow.SyncSheet(available ? closedXML.CurrentWorksheetName : null, force);
         }
 
         private async Task WaitForFileUnlockAsync()
@@ -621,8 +642,14 @@ namespace CaptureTool
 
         private void HotKey_HotKeyPush(object sender, EventArgs e)
         {
-            if (_closingRequested || _saveWaitCancelled || !(sender is HotKey hotKey))
+            if (_closingRequested || _saveWaitCancelled || visibleAddSheetWindow ||
+                descriptionDropDialogOpen || DescriptionDragData.Current != null || !(sender is HotKey hotKey))
                 return;
+            if (worksheetChangePending)
+            {
+                testSpecificationWindow?.PendingSheetWarning();
+                return;
+            }
 
             bool screenCapture = hotKey.HotKeyName == ScreenCapture;
             // 設定ダイアログが開いている間は誤撮影を防ぐ。
@@ -637,6 +664,7 @@ namespace CaptureTool
             }
             EnqueueWorkbookOperation((Func<Task>)(async () =>
             {
+                if (visibleAddSheetWindow || descriptionDropDialogOpen || worksheetChangePending) return;
                 if (!TryCommitNextInsertRow(true))
                     return;
 
@@ -658,6 +686,9 @@ namespace CaptureTool
                 ImageGridWindow hiddenImageGrid = null;
                 TestSpecificationWindow hiddenSpecification = null;
                 bool updateGridAfterRestore = false;
+                var captureGrid = imageGridWindow;
+                object captureWorkbookIdentity = closedXML?.WorkbookIdentity;
+                string captureSheetName = null;
                 try
                 {
                     if (hideWindow)
@@ -682,7 +713,13 @@ namespace CaptureTool
                         }
                         await Task.Delay(200); // UI スレッドは待機中も操作可能
                     }
-                    if (_closingRequested || _discardOnClose) return;
+                    if (_closingRequested || _discardOnClose || visibleAddSheetWindow ||
+                        descriptionDropDialogOpen || DescriptionDragData.Current != null) return;
+                    if (worksheetChangePending)
+                    {
+                        testSpecificationWindow?.PendingSheetWarning();
+                        return;
+                    }
 
                     // 選択中シートと内容を実際の撮影直前に確定する。
                     SyncSpecificationTarget();
@@ -721,6 +758,7 @@ namespace CaptureTool
                     }
                     DescriptionSnapshot capturedSnapshot = snapshot;
                     bool imageInserted = false;
+                    captureSheetName = closedXML.CurrentWorksheetName;
                     // 挿入後に通知し、保存エラーでも画像を重複追加しない。
                     bool captured = MainProcess.CaptureScreen(closedXML,
                         overlayTime: settings.OverlayTimeInt,
@@ -736,10 +774,11 @@ namespace CaptureTool
                         enableSetArrow: settings.EnableSetArrow == true,
                         pixelFormat: pixelFormat,
                         description: draftDescription,
-                        imageInserted: capturedSnapshot == null ? (Action)null :
-                            () =>
+                        imageInserted: () =>
                             {
+                                // 説明の有無によらず、画像挿入とファイル保存を区別する。
                                 imageInserted = true;
+                                if (capturedSnapshot == null) return;
                                 if (closedXML.LastInsertedDescriptionVerified)
                                     spec.Captured(capturedSnapshot, closedXML.LastInsertedDescriptionSheet,
                                         closedXML.LastInsertedDescriptionCell);
@@ -753,15 +792,15 @@ namespace CaptureTool
                         nextImageDescriptionTextBox.Text == draftDescription)
                         nextImageDescriptionTextBox.Clear();
 
-                    if ((captured && settings.EnableImageGridSourceAutoUpdate == true) ||
-                        (capturedSnapshot != null && imageInserted))
+                    if (settings.EnableImageGridSourceAutoUpdate == true && (captured || imageInserted) &&
+                        IsCaptureGridCurrent(captureGrid, captureWorkbookIdentity, captureSheetName))
                     {
-                        // 仕様書説明付きの画像は、保存に失敗した場合も一覧に反映する。
-                        // 一時的に隠した一覧は表示を戻してから更新する。
+                        // 自動更新OFFなら説明付き画像・保存失敗時も更新しない。
+                        // ONなら挿入済み画像を反映し、一時的に隠した一覧は復元後に最下部へ移動する。
                         if (hiddenImageGrid != null)
                             updateGridAfterRestore = true;
                         else
-                            UpdateViewImageWindowSource();
+                            UpdateViewImageWindowSource(scrollToBottom: true);
                     }
                 }
                 finally
@@ -782,8 +821,9 @@ namespace CaptureTool
                             hiddenSpecification.Visibility = Visibility.Visible;
                     }
                 }
-                if (updateGridAfterRestore)
-                    UpdateViewImageWindowSource();
+                if (updateGridAfterRestore &&
+                    IsCaptureGridCurrent(captureGrid, captureWorkbookIdentity, captureSheetName))
+                    UpdateViewImageWindowSource(scrollToBottom: true);
             }));
         }
 
@@ -799,23 +839,9 @@ namespace CaptureTool
         }
         private async void HotKey_HotKeyPushAddSheet(object sender, EventArgs e)
         {
-            if (_closingRequested || !(sender is HotKey hotKey) ||
-                hotKey.HotKeyName != AddSheetStr || visibleAddSheetWindow)
+            if (_closingRequested || !(sender is HotKey hotKey) || hotKey.HotKeyName != AddSheetStr)
                 return;
-
-            visibleAddSheetWindow = true;
-            try
-            {
-                await EnqueueWorkbookOperation(() =>
-                {
-                    Activate();
-                    AddWorkSheetCore();
-                });
-            }
-            finally
-            {
-                visibleAddSheetWindow = false;
-            }
+            await RequestAddWorkSheetAsync(GetNewSheetDialogOwner());
         }
 
         private System.Windows.Forms.Keys ShowKeyInputDialog(bool enablePreMode)
@@ -905,7 +931,7 @@ namespace CaptureTool
             }
         }
 
-        private bool TryCommitNextInsertRow(bool showError)
+        private bool TryCommitNextInsertRow(bool showError, Window errorOwner = null)
         {
             if (nextInsertRowTextBox.Text == settings.Row.ToString())
                 return true;
@@ -914,7 +940,7 @@ namespace CaptureTool
             {
                 if (showError)
                 {
-                    MessageBox.Show(this, "次回挿入行は1～1048576の整数で指定してください。",
+                    MessageBox.Show(GetValidDialogOwner(errorOwner), "次回挿入行は1～1048576の整数で指定してください。",
                         "入力エラー", MessageBoxButton.OK, MessageBoxImage.Warning);
                     nextInsertRowTextBox.Focus();
                     nextInsertRowTextBox.SelectAll();
@@ -1296,51 +1322,127 @@ namespace CaptureTool
             }
         }
 
-        private void addWorkSheetButton_Click(object sender, RoutedEventArgs e)
+        private async void addWorkSheetButton_Click(object sender, RoutedEventArgs e)
         {
-            EnqueueWorkbookOperation(AddWorkSheetCore);
+            await RequestAddWorkSheetAsync(GetNewSheetDialogOwner());
         }
 
-        private void AddWorkSheetCore()
-        {
+        private delegate bool EnumTopLevelWindowsCallback(IntPtr handle, IntPtr parameter);
 
-                bool result = false;
-                string name;
-                if (settings.AutoSetWorkSheetName == true)
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool EnumWindows(EnumTopLevelWindowsCallback callback, IntPtr parameter);
+
+        // 要求時点のWindowsのZオーダーから、最も手前の自アプリ画面を親にする。
+        // 外部アプリにフォーカスがあっても、自アプリ同士の前後関係を優先する。
+        private Window GetNewSheetDialogOwner()
+        {
+            var windows = new Dictionary<IntPtr, Window>();
+            foreach (var candidate in new Window[] { testSpecificationWindow, imageGridWindow, miniWindow, this })
+            {
+                if (candidate == null || !candidate.IsLoaded || !candidate.IsVisible ||
+                    !candidate.IsEnabled || candidate.WindowState == WindowState.Minimized)
+                    continue;
+                IntPtr handle = new System.Windows.Interop.WindowInteropHelper(candidate).Handle;
+                if (handle != IntPtr.Zero) windows[handle] = candidate;
+            }
+
+            Window selected = null;
+            if (windows.Count != 0)
+            {
+                try
                 {
-                    string lastSheetName = settings.WorkSheets.Last().Value;
-                    string autoName = MainProcess.TextLastCountUp(lastSheetName);
-                    while (settings.WorkSheets.Values.Contains(autoName) && autoName != lastSheetName)
+                    // EnumWindowsは上から順にトップレベルウィンドウを列挙する。
+                    // 最初の候補でfalseを返して列挙を終了する（この場合のfalseはエラーではない）。
+                    EnumTopLevelWindowsCallback callback = (handle, parameter) =>
                     {
-                        autoName = MainProcess.TextLastCountUp(autoName);
-                    }
-                    name = new StringInputWindow() { Title = "名前を入力", Owner = this, Text = autoName, SelectAllText = true }.ShowDialog(out result);
+                        Window candidate;
+                        if (!windows.TryGetValue(handle, out candidate)) return true;
+                        selected = candidate;
+                        return false;
+                    };
+                    bool completed = EnumWindows(callback, IntPtr.Zero);
+                    if (!completed && selected == null)
+                        Debug.WriteLine("ウィンドウの前後関係を取得できません: " +
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error());
                 }
-                else
+                catch (Exception ex)
                 {
-                    name = new StringInputWindow() { Title = "名前を入力", Owner = this }.ShowDialog(out result);
+                    Debug.WriteLine("ウィンドウの前後関係を取得できません: " + ex);
                 }
-                if (!result)
-                {
-                    return;
-                }
-                else if (string.IsNullOrEmpty(name))
-                {
-                    WpfFolderBrowser.CustomMessageBox.Show(this, "名前が不正です。", "メッセージ");
-                }
-                else if (settings.WorkSheets.ContainsValue(name))
-                {
-                    WpfFolderBrowser.CustomMessageBox.Show(this, "既に存在する名前です。", "メッセージ");
-                }
-                else
-                {
-                    if (closedXML.AddWorkSheet(name))
-                    {
-                        int index = settings.WorkSheets.Values.ToList().IndexOf(name);
-                        if (index >= 0)
-                            settings.WorkSheetsIndex = index;
-                    }
-                }
+            }
+
+            // 候補がない場合や取得に失敗した場合は従来どおりメイン画面を使用する。
+            return selected ?? this;
+        }
+
+        private bool IsAvailableApplicationWindow(Window candidate)
+        {
+            return candidate != null && candidate.IsLoaded && candidate.IsVisible && candidate.IsEnabled &&
+                   candidate.WindowState != WindowState.Minimized &&
+                   (ReferenceEquals(candidate, this) || ReferenceEquals(candidate, testSpecificationWindow) ||
+                    ReferenceEquals(candidate, imageGridWindow) || ReferenceEquals(candidate, miniWindow));
+        }
+
+        private Window GetValidDialogOwner(Window candidate)
+        {
+            return IsAvailableApplicationWindow(candidate) ? candidate : this;
+        }
+
+        private async Task RequestAddWorkSheetAsync(Window requestedOwner)
+        {
+            if (_closingRequested || _saveWaitCancelled || visibleAddSheetWindow ||
+                descriptionDropDialogOpen || DescriptionDragData.Current != null ||
+                (testSpecificationWindow != null && testSpecificationWindow.IsSettingsDialogOpen))
+                return;
+            visibleAddSheetWindow = true;
+            try { await EnqueueWorkbookOperation(() => AddWorkSheetCore(requestedOwner)); }
+            finally { visibleAddSheetWindow = false; }
+        }
+
+        private void AddWorkSheetCore(Window requestedOwner)
+        {
+            if (closedXML == null || !closedXML.HasWorkbook || descriptionDropDialogOpen ||
+                (testSpecificationWindow != null && testSpecificationWindow.IsSettingsDialogOpen))
+                return;
+            // 待機中に候補が閉じられた・隠れた・最小化された場合は、前後関係を再取得する。
+            var owner = IsAvailableApplicationWindow(requestedOwner)
+                ? requestedOwner : GetNewSheetDialogOwner();
+            if (!owner.IsVisible) owner.Show();
+            if (owner.WindowState == WindowState.Minimized) owner.WindowState = WindowState.Normal;
+            owner.Activate(); // メイン画面固定ではなく、決定した親だけを前面にする。
+            string autoName = null;
+            if (settings.AutoSetWorkSheetName == true && settings.WorkSheets.Count > 0)
+            {
+                string lastSheetName = settings.WorkSheets.Last().Value;
+                autoName = MainProcess.TextLastCountUp(lastSheetName);
+                while (settings.WorkSheets.Values.Contains(autoName) && autoName != lastSheetName)
+                    autoName = MainProcess.TextLastCountUp(autoName);
+            }
+            var dialog = new StringInputWindow
+            {
+                Title = "シート名を入力", Owner = owner,
+                Text = autoName ?? "", SelectAllText = autoName != null
+            };
+            string name = dialog.ShowDialog(out bool result);
+            if (!result) return;
+            if (string.IsNullOrWhiteSpace(name) || name.Length > 31 ||
+                name.IndexOfAny(new[] { ':', '\\', '/', '?', '*', '[', ']' }) >= 0 ||
+                name.StartsWith("'", StringComparison.Ordinal) || name.EndsWith("'", StringComparison.Ordinal))
+            {
+                WpfFolderBrowser.CustomMessageBox.Show(owner, "名前が不正です。シート名は31文字以内で、\\ / : ? * [ ] は使用できません。", "メッセージ");
+                return;
+            }
+            if (settings.WorkSheets.Values.Any(value => string.Equals(value, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                WpfFolderBrowser.CustomMessageBox.Show(owner, "既に存在する名前です。", "メッセージ");
+                return;
+            }
+            if (closedXML.AddWorkSheet(name))
+            {
+                int index = settings.WorkSheets.Values.ToList().IndexOf(name);
+                if (index >= 0) settings.WorkSheetsIndex = index;
+            }
         }
 
         private void renameWorkSheetButton_Click(object sender, RoutedEventArgs e)
@@ -1384,31 +1486,53 @@ namespace CaptureTool
         }
 
         private bool revertingWorksheetSelection;
-        private void WorkSheetSelect_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private async void WorkSheetSelect_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            EnqueueWorkbookOperation(() =>
+            // ガードはキューに入れる前に判定し、表示同期を新しい切替要求にしない。
+            if (revertingWorksheetSelection || !(WorkSheetSelect.SelectedValue is int position)) return;
+            await RequestWorksheetChangeAsync(position, this);
+        }
+
+        private async Task RequestWorksheetChangeAsync(int position, Window requestedOwner)
+        {
+            if (worksheetChangePending || _closingRequested || _saveWaitCancelled ||
+                closedXML == null || !closedXML.HasWorkbook ||
+                (testSpecificationWindow != null && testSpecificationWindow.IsSettingsDialogOpen) ||
+                descriptionDropDialogOpen)
             {
-                if (revertingWorksheetSelection || closedXML == null || !closedXML.HasWorkbook)
-                    return;
-                if (sender is ComboBox combo && combo.SelectedValue is int position &&
-                    position != closedXML.CurrentWorksheetPosition)
+                SyncSpecificationTarget();
+                return;
+            }
+            if (position == closedXML.CurrentWorksheetPosition)
+            {
+                SyncSpecificationTarget();
+                return;
+            }
+            string requestedName;
+            if (settings.WorkSheets == null || !settings.WorkSheets.TryGetValue(position, out requestedName))
+            {
+                SyncSpecificationTarget();
+                return;
+            }
+            object identity = closedXML.WorkbookIdentity;
+            worksheetChangePending = true;
+            SyncSpecificationTarget();
+            try
+            {
+                await EnqueueWorkbookOperation(() =>
                 {
+                    // キュー待ち中のブック変更・並び替え等で、別のシートに切り替えない。
+                    string currentName;
+                    if (!ReferenceEquals(identity, closedXML?.WorkbookIdentity) ||
+                        settings.WorkSheets == null || !settings.WorkSheets.TryGetValue(position, out currentName) ||
+                        currentName != requestedName) return;
                     int previousPosition = closedXML.CurrentWorksheetPosition;
-                    if (!TryCommitNextInsertRow(true))
-                    {
-                        revertingWorksheetSelection = true;
-                        combo.SelectedValue = previousPosition;
-                        revertingWorksheetSelection = false;
-                        return;
-                    }
+                    if (previousPosition == position) return;
+                    var owner = GetValidDialogOwner(requestedOwner);
+                    if (!TryCommitNextInsertRow(true, owner)) return;
                     if (imageGridWindow != null &&
                         (!CommitGridDescriptionsCore(imageGridWindow) || closedXML.HasPendingFileLock))
-                    {
-                        revertingWorksheetSelection = true;
-                        combo.SelectedValue = previousPosition;
-                        revertingWorksheetSelection = false;
-                        return; // 保存失敗・ロック待ちでは編集中の一覧を残す
-                    }
+                        return; // 保存失敗・ロック待ちでは編集中の一覧を維持する。
                     try
                     {
                         closedXML.ChangeSelectionWorkSheet(position);
@@ -1424,15 +1548,16 @@ namespace CaptureTool
                         catch (Exception rollbackError) { Debug.WriteLine(rollbackError); }
                         try { ShowCurrentSheetInImageGrid(force: true); }
                         catch (Exception refreshError) { Debug.WriteLine(refreshError); }
-                        revertingWorksheetSelection = true;
-                        combo.SelectedValue = previousPosition;
-                        revertingWorksheetSelection = false;
-                        MessageBox.Show(this, ex.Message, "シート切替エラー",
+                        MessageBox.Show(owner, ex.Message, "シート切替エラー",
                             MessageBoxButton.OK, MessageBoxImage.Error);
                     }
-                }
-
-            });
+                });
+            }
+            finally
+            {
+                worksheetChangePending = false;
+                SyncSpecificationTarget();
+            }
         }
 
         private void saveAsButton_Click(object sender, RoutedEventArgs e)
@@ -1614,6 +1739,8 @@ namespace CaptureTool
             grid.SetInlineMode(settings.ImageListDisplayModeIndex == 1);
             grid.EditDescriptionRequested += photo => EditImageDescription(grid, photo);
             grid.InlineDescriptionCommitRequested += CommitInlineDescription;
+            grid.DescriptionDropRequested += AddDroppedDescription;
+            grid.CaptureAutoUpdateEnabled = () => settings.EnableImageGridSourceAutoUpdate == true;
             grid.InlineCloseRequested += CloseImageGridAfterCommit;
             grid.DeleteImagesRequested += DeleteImagesFromGrid;
             grid.UndoDeleteRequested += UndoImagesFromGrid;
@@ -1717,8 +1844,16 @@ namespace CaptureTool
             SyncSpecificationTarget(true);
         }
 
-        private void UpdateViewImageWindowSource()
+        private bool IsCaptureGridCurrent(ImageGridWindow grid, object identity, string sheetName)
         {
+            return grid != null && ReferenceEquals(grid, imageGridWindow) && !grid.IsClosedForEditing &&
+                   closedXML != null && ReferenceEquals(identity, closedXML.WorkbookIdentity) &&
+                   grid.ActiveSheetName == sheetName && closedXML.CurrentWorksheetName == sheetName;
+        }
+
+        private void UpdateViewImageWindowSource(bool scrollToBottom = false)
+        {
+            if (scrollToBottom && settings.EnableImageGridSourceAutoUpdate != true) return;
             if (imageGridWindow == null || imageGridWindow.Visibility == Visibility.Hidden)
                 return;
             // 自動更新を予約した時点のシートと表示中のシートが違えば混在させない。
@@ -1728,7 +1863,7 @@ namespace CaptureTool
                 return;
             }
             imageGridWindow.SetPhotos(
-                ImageGridSource.GetPhotosFromImageEntries(closedXML.GetImageEntries()));
+                ImageGridSource.GetPhotosFromImageEntries(closedXML.GetImageEntries()), scrollToBottom);
         }
 
         private void RefreshImageGridSaveStatuses()
@@ -1904,6 +2039,168 @@ namespace CaptureTool
                 }
                 grid.CancelCloseRequest();
             }
+        }
+
+        private void ReportDescriptionDrop(ImageGridWindow grid, string message)
+        {
+            grid.ShowDescriptionDropNotice(message);
+            testSpecificationWindow?.NotifyDescriptionDropResult(message);
+        }
+
+        private static string AppendDescription(string existing, string added)
+        {
+            existing = existing ?? "";
+            added = added ?? "";
+            if (existing.Length == 0) return added;
+            if (added.Length == 0) return existing;
+            bool boundaryHasNewline = existing.EndsWith("\r", StringComparison.Ordinal) ||
+                                      existing.EndsWith("\n", StringComparison.Ordinal) ||
+                                      added.StartsWith("\r", StringComparison.Ordinal) ||
+                                      added.StartsWith("\n", StringComparison.Ordinal);
+            return existing + (boundaryHasNewline ? "" : "\r\n") + added;
+        }
+
+        private async void AddDroppedDescription(ImageGridWindow grid, Photo photo, string text)
+        {
+            if (_closingRequested || _saveWaitCancelled || worksheetChangePending || visibleAddSheetWindow ||
+                descriptionDropDialogOpen || closedXML == null || !closedXML.HasWorkbook ||
+                !ReferenceEquals(grid, imageGridWindow) || grid.IsClosedForEditing ||
+                grid.IsDeleteSelectionMode || !grid.Photos.Contains(photo) || photo.Entry == null ||
+                photo.HasDirtyDescription || photo.IsCommitPending ||
+                (testSpecificationWindow != null && testSpecificationWindow.IsSettingsDialogOpen))
+            {
+                ReportDescriptionDrop(grid, "⚠ 説明を追加できません。編集中の内容・シート切替・保存待機などを完了してから再度ドロップしてください。");
+                return;
+            }
+            text = text ?? "";
+            if (text.Length == 0 || text.Length > 32767)
+            {
+                ReportDescriptionDrop(grid, text.Length == 0
+                    ? "⚠ ドロップした説明は空です。"
+                    : "⚠ 説明は32767文字以内にしてください。");
+                return;
+            }
+
+            object identity = closedXML.WorkbookIdentity;
+            var expected = new BridgeClosedXML.ImageEntry
+            {
+                SheetName = photo.Entry.SheetName, Index = photo.Entry.Index,
+                StartRow = photo.Entry.StartRow, StartColumn = photo.Entry.StartColumn,
+                PictureName = photo.Entry.PictureName
+            };
+            int deleteVersion = grid.DeleteSelectionVersion;
+            string before = photo.Description ?? "";
+            string beforeDraft = photo.DraftDescription ?? "";
+            string previousStatus = photo.StatusText;
+            string previousDetail = photo.StatusDetail;
+            bool executed = false;
+            bool committed = false;
+            photo.IsCommitPending = true;
+            photo.StatusText = "反映待ち";
+            try
+            {
+                await EnqueueWorkbookOperation(() =>
+                {
+                    executed = true;
+                    try
+                    {
+                        if (!IsDescriptionDropTargetCurrent(grid, photo, expected, identity,
+                            deleteVersion, before, beforeDraft))
+                        {
+                            ReportDescriptionDrop(grid, "⚠ ドロップ後に画像・シート・説明が変更されたため、反映を中止しました。");
+                            return;
+                        }
+                        // 一覧の表示値だけで判断せず、現在の説明セルも確認する。
+                        string current = closedXML.ReadImageDescription(expected);
+                        if (!string.Equals(current, before, StringComparison.Ordinal))
+                        {
+                            ReportDescriptionDrop(grid, "⚠ 現在の説明が一覧表示から変更されています。一覧を更新してから再度ドロップしてください。");
+                            return;
+                        }
+
+                        DescriptionDropAction action = DescriptionDropAction.Replace;
+                        if (before.Length > 0)
+                        {
+                            descriptionDropDialogOpen = true;
+                            try
+                            {
+                                var choice = new DescriptionDropChoiceWindow(before, text) { Owner = grid };
+                                if (choice.ShowDialog() != true) return;
+                                action = choice.SelectedAction;
+                            }
+                            finally { descriptionDropDialogOpen = false; }
+                        }
+                        if (action == DescriptionDropAction.Cancel) return;
+                        if (!IsDescriptionDropTargetCurrent(grid, photo, expected, identity,
+                            deleteVersion, before, beforeDraft) ||
+                            !string.Equals(closedXML.ReadImageDescription(expected), before, StringComparison.Ordinal))
+                        {
+                            ReportDescriptionDrop(grid, "⚠ 確認中に対象の状態が変更されたため、説明は変更していません。");
+                            return;
+                        }
+                        string value = action == DescriptionDropAction.Append ? AppendDescription(before, text) : text;
+                        if (value.Length > 32767)
+                        {
+                            ReportDescriptionDrop(grid, "⚠ 反映後の説明が32767文字を超えます。置き換えを選ぶか、説明を分割してください。");
+                            return;
+                        }
+                        photo.StatusText = "保存中";
+                        committed = true;
+                        if (CommitPhotoCore(photo, value))
+                        {
+                            ReportDescriptionDrop(grid, "説明を反映：シート「" + expected.SheetName +
+                                "」の A" + (expected.StartRow - 1) +
+                                "。ファイルへの保存状態は画像一覧・メイン画面の状態表示を確認してください。");
+                            if (photo.StatusText == "保存済み") grid.ShowSavedBriefly();
+                        }
+                        else
+                        {
+                            ReportDescriptionDrop(grid, "⚠ 説明を反映できません：" + photo.StatusDetail +
+                                "。元の説明アイテムは変更していません。");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine("説明の後入れ失敗: " + ex);
+                        ReportDescriptionDrop(grid, "⚠ 説明を反映できません：" + ex.Message);
+                    }
+                });
+                if (!executed && !grid.IsClosedForEditing)
+                    ReportDescriptionDrop(grid, "⚠ 保存待機の中止などにより、説明の後入れは実行されませんでした。");
+            }
+            finally
+            {
+                photo.IsCommitPending = false;
+                if (!committed && photo.StatusText == "反映待ち")
+                {
+                    photo.StatusText = previousStatus;
+                    photo.StatusDetail = previousDetail;
+                }
+                // 待機中に利用者が編集し、既存の確定処理を要求していた場合のみ再実行する。
+                if (!grid.IsClosedForEditing && grid.Photos.Contains(photo) &&
+                    photo.CommitAgain && photo.HasDirtyDescription)
+                {
+                    photo.CommitAgain = false;
+                    CommitInlineDescription(grid, photo);
+                }
+                else photo.CommitAgain = false;
+            }
+        }
+
+        private bool IsDescriptionDropTargetCurrent(ImageGridWindow grid, Photo photo,
+            BridgeClosedXML.ImageEntry expected, object identity, int deleteVersion,
+            string before, string beforeDraft)
+        {
+            return !_closingRequested && ReferenceEquals(grid, imageGridWindow) &&
+                   !grid.IsClosedForEditing && !grid.IsCloseRequested && !grid.IsDeleteSelectionMode &&
+                   grid.DeleteSelectionVersion == deleteVersion && grid.Photos.Contains(photo) &&
+                   closedXML != null && closedXML.HasWorkbook &&
+                   ReferenceEquals(identity, closedXML.WorkbookIdentity) &&
+                   grid.ActiveSheetName == expected.SheetName &&
+                   closedXML.CurrentWorksheetName == expected.SheetName &&
+                   SameImageEntry(expected, photo.Entry) && !photo.HasDirtyDescription &&
+                   string.Equals(photo.Description ?? "", before, StringComparison.Ordinal) &&
+                   string.Equals(photo.DraftDescription ?? "", beforeDraft, StringComparison.Ordinal);
         }
 
         private void EditImageDescription(ImageGridWindow grid, Photo photo)
