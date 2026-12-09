@@ -1,4 +1,4 @@
-﻿using ClosedXML.Excel;
+using ClosedXML.Excel;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -40,6 +40,8 @@ namespace CaptureTool
         private bool hasSavedFile;
         public bool HasSavedFile => hasSavedFile;
         public bool HasWorkbook => workbook != null;
+        // 開き直し・新規ブックの識別。保存先名変更では変わらない。
+        internal object WorkbookIdentity => workbook;
 
         private enum PendingSaveKind { None, Regular, SaveAs }
         private PendingSaveKind pendingSaveKind;
@@ -138,11 +140,14 @@ namespace CaptureTool
         }
 
 
-        public void AddImage(Bitmap bitmap, string description = null)
+        public void AddImage(Bitmap bitmap, string description = null, Action imageInserted = null)
         {
             MemoryStream ms = new MemoryStream();
             bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
             AddImage(ms, bitmap.Height, description);
+            // 挿入済みと保存成功を区別する。通知失敗は保存処理を妨げない。
+            try { imageInserted?.Invoke(); }
+            catch (Exception ex) { Debug.WriteLine(ex); }
             AutoSaveOrModFlagUpdate();
         }
 
@@ -243,7 +248,8 @@ namespace CaptureTool
 
         private static bool NeedsDescriptionFormatting(IXLWorksheet ws, int startRow, string description)
         {
-            bool wrap = HasDescriptionLineBreak(description);
+            bool wrap = HasDescriptionLineBreak(description) ||
+                        (!string.IsNullOrEmpty(description) && RequiredDescriptionRowHeight(ws, description) > 16);
             var cell = ws.Cell(startRow - 1, 1);
             return cell.Style.Alignment.WrapText != wrap ||
                    (wrap && ws.Row(startRow - 1).Height + 0.001 <
@@ -255,7 +261,8 @@ namespace CaptureTool
         {
             if (!NeedsDescriptionFormatting(ws, startRow, description))
                 return false;
-            bool wrap = HasDescriptionLineBreak(description);
+            bool wrap = HasDescriptionLineBreak(description) ||
+                        (!string.IsNullOrEmpty(description) && RequiredDescriptionRowHeight(ws, description) > 16);
             var cell = ws.Cell(startRow - 1, 1);
             cell.Style.Alignment.WrapText = wrap;
             if (wrap)
@@ -480,14 +487,36 @@ namespace CaptureTool
             settings.Row = row;
         }
 
+        // 撮影直後の結果表示用。ファイルへ保存されたことは示さない。
+        internal string LastInsertedDescriptionCell { get; private set; }
+        internal string LastInsertedDescriptionSheet { get; private set; }
+        internal bool LastInsertedDescriptionVerified { get; private set; }
+
         public void AddImage(MemoryStream ms, int height, string description = null, bool restoring = false)
         {
-            int startRow = oneShotRows.TryGetValue(worksheet, out int enteredRow)
-                ? enteredRow : settings.Row;
+            LastInsertedDescriptionCell = null;
+            LastInsertedDescriptionSheet = null;
+            LastInsertedDescriptionVerified = false;
+            bool hasOneShotRow = oneShotRows.TryGetValue(worksheet, out int enteredRow);
+            int startRow = hasOneShotRow ? enteredRow : settings.Row;
             if (description != null && description.Length > 32767)
                 throw new ArgumentException("説明は32767文字以内にしてください。", nameof(description));
             bool reserveDescription = !restoring && settings.EnableImageDescriptions ||
                                       !string.IsNullOrEmpty(description);
+            // 説明付きで自動配置する場合、直上に説明行を確保する。
+            // 明示された挿入行や画像復元時の位置は変更しない。
+            if (!restoring && !hasOneShotRow && !string.IsNullOrEmpty(description))
+            {
+                int minimumRow = settings.IsPicturePositionMode ? 2 : 3;
+                startRow = Math.Max(startRow, minimumRow);
+                int bottom = GetBottomRow(worksheet);
+                if (bottom > 0 && startRow == bottom + 1)
+                {
+                    if (bottom >= MaxRow - 1)
+                        throw new InvalidOperationException("説明行と画像を配置する空き行がありません。");
+                    startRow = bottom + 2;
+                }
+            }
             if (reserveDescription)
                 ValidateDescriptionCell(worksheet, startRow, true);
             int imageBottom = GetBottomRowForHeight(worksheet, startRow, height);
@@ -517,7 +546,29 @@ namespace CaptureTool
             var insertedPic = worksheet.AddPicture(ms);
             insertedPic.MoveTo(worksheet.Cell(startRow, 1));
             if (!string.IsNullOrEmpty(description))
+            {
                 WriteDescription(worksheet, startRow, description);
+                LastInsertedDescriptionSheet = worksheet.Name;
+                LastInsertedDescriptionCell = "A" + (startRow - 1);
+                try
+                {
+                    // セルの値まで確認してから選択を移動／解除する。
+                    double imageOffsetY;
+                    IXLCell imageCell = PictureTopLeftCell(insertedPic, out imageOffsetY);
+                    LastInsertedDescriptionVerified =
+                        imageCell != null && imageCell.Address.ColumnNumber == 1 &&
+                        imageCell.Address.RowNumber == startRow &&
+                        string.Equals(worksheet.Cell(startRow - 1, 1).GetValue<string>(),
+                            description, StringComparison.Ordinal);
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("画像説明の書込確認エラー: " + ex);
+                }
+                Debug.WriteLine(string.Format("画像説明反映: シート={0}, セル={1}, 文字数={2}, 確認={3}",
+                    LastInsertedDescriptionSheet, LastInsertedDescriptionCell, description.Length,
+                    LastInsertedDescriptionVerified));
+            }
             // 挿入に成功するまで、手入力の一回限り指定は消費しない。
             oneShotRows.Remove(worksheet);
             bottomRowCache[worksheet] = Math.Max(existingBottom, imageBottom);
@@ -866,6 +917,64 @@ namespace CaptureTool
             return true;
         }
 
+        // シート再作成方式では画像・説明以外のセルは復元できないため、
+        // 値や数式を含むセルがあれば削除せず中止する。
+        private void ValidateImageOnlySheet(IXLWorksheet ws, ImageEntry[] entries)
+        {
+            if (ws.MergedRanges.Any())
+                throw new InvalidOperationException(
+                    "このシートには結合セルがあります。シート再作成時のデータ消失を防ぐため削除を中止しました。");
+            var descriptionRows = new HashSet<int>(entries
+                .Where(entry => entry.StartColumn == 1 && entry.StartRow >= 2 &&
+                    (settings.IsPicturePositionMode || entry.StartRow > 2))
+                .Select(entry => entry.StartRow - 1));
+            var used = ws.RangeUsed();
+            if (used == null) return;
+            foreach (var cell in used.CellsUsed())
+            {
+                if (cell.IsEmpty() && string.IsNullOrEmpty(cell.FormulaA1)) continue;
+                int row = cell.Address.RowNumber;
+                int col = cell.Address.ColumnNumber;
+                bool isDescription = col == 1 && descriptionRows.Contains(row);
+                int legacyRow;
+                bool isLegacyRow = !settings.IsPicturePositionMode && col == 1 && row == 1 &&
+                    int.TryParse(cell.GetValue<string>(), out legacyRow) &&
+                    legacyRow >= 1 && legacyRow <= MaxRow;
+                if ((!isDescription && !isLegacyRow) ||
+                    !string.IsNullOrEmpty(cell.FormulaA1) || cell.IsMerged())
+                    throw new InvalidOperationException(
+                        "このシートには画像・画像説明以外の値、数式、または結合セルがあります。" +
+                        "シート再作成時のデータ消失を防ぐため削除を中止しました。");
+            }
+        }
+
+        // 既存画像を別シートへ複製し、表示サイズ・セル位置・オフセットを復元する。
+        private static void CopyPictureAt(IXLWorksheet target,
+            ClosedXML.Excel.Drawings.IXLPicture source, int row, int column)
+        {
+            int offsetX, offsetY;
+            ReadPictureOffset(source, out offsetX, out offsetY);
+            double? width = ReadPictureNumber(source, "Width");
+            double? height = ReadPictureNumber(source, "Height");
+            var imageCopy = CopyImageStream(source.ImageStream);
+            try
+            {
+                var added = target.AddPicture(imageCopy);
+                MovePictureForUndo(added, target.Cell(row, column), offsetX, offsetY);
+                RestorePictureNumber(added, "Width", width);
+                RestorePictureNumber(added, "Height", height);
+            }
+            catch { imageCopy.Dispose(); throw; }
+        }
+
+        // 旧方式では A1 に次回画像挿入行を格納する。
+        private void WriteLegacyNextRow(IXLWorksheet sheet)
+        {
+            if (settings.IsPicturePositionMode) return;
+            bottomRowCache.Remove(sheet);
+            sheet.Cell(1, 1).Value = GetComputedNextRow(sheet);
+        }
+
         /// <summary>
         /// 画像削除処理（その２）
         /// ClosedXMLの仕様上画像の削除を行ってもシェイプオブジェクトが残るため、画像削除済みのシートを新たに作成し差し替える。
@@ -884,21 +993,27 @@ namespace CaptureTool
                 throw new InvalidOperationException("画像一覧が変更されました。削除する画像を選び直してください。");
 
             var entries = GetImageEntries();
+            ValidateImageOnlySheet(worksheet, entries);
             if (entries.GroupBy(entry => entry.StartRow)
                 .Any(group => group.Count() > 1 &&
                      group.Any(entry => !string.IsNullOrEmpty(entry.Description))))
                 throw new InvalidOperationException(
                     "同じ開始行に複数の画像があります。説明を取り違えるおそれがあるため、削除を中止しました。");
-            var retained = pictures.Select((pic, i) => new { Picture = pic, Entry = entries[i], Delete = deleteSettings[i] })
-                .Where(item => !item.Delete).ToArray();
+
+            // 表示上の上下順を維持し、同一行の画像は同一行に配置する。
+            var retained = pictures.Select((pic, i) => new {
+                    Picture = pic, Entry = entries[i], OriginalIndex = i, Delete = deleteSettings[i] })
+                .Where(item => !item.Delete)
+                .OrderBy(item => item.Entry.StartRow)
+                .ThenBy(item => item.Entry.StartColumn)
+                .ThenBy(item => item.OriginalIndex).ToArray();
             IXLWorksheet previous = worksheet;
             int position = previous.Position;
             string name = previous.Name;
             int previousRow = settings.Row;
+            bool previousModFlag = ModFlag;
             bool hadOneShot = oneShotRows.TryGetValue(previous, out int pendingRow);
             IXLWorksheet replacement = null;
-            // シート差替え前に説明と画像を対で控える。元の開始行を維持し、
-            // 削除後も説明が別の画像に付け替わらないようにする。
             string temporaryName;
             do { temporaryName = Guid.NewGuid().ToString("N").Substring(0, 25); }
             while (workbook.Worksheets.Contains(temporaryName));
@@ -909,54 +1024,77 @@ namespace CaptureTool
                 previous.Name = temporaryName;
                 replacement = workbook.AddWorksheet(name, position + 1);
                 replacement.Column(1).Width = previous.Column(1).Width;
-                // 元ブックで行高が変更されていても、画像の占有行と説明行を保つ。
-                foreach (var item in retained)
+
+                // 先頭位置は削除前の最上段を基準とし、間隔は現在の設定を使用する。
+                int anchorRow = entries.Length == 0 ? settings.StartRow : entries.Min(e => e.StartRow);
+                int lastBottom = 0;
+                foreach (var group in retained.GroupBy(item => item.Entry.StartRow))
                 {
-                    int row = item.Entry.StartRow;
-                    double offset;
-                    PictureTopLeftCell(item.Picture, out offset);
-                    object h = ReadProperty(item.Picture, "Height");
-                    double displayHeight = h == null ? item.Picture.OriginalHeight : Convert.ToDouble(h);
-                    int bottom = GetBottomRowForHeight(previous, row, displayHeight + Math.Max(0, offset));
-                    for (int r = row; r <= bottom; r++)
-                        replacement.Row(r).Height = previous.Row(r).Height;
-                    if (row > 1 && !string.IsNullOrEmpty(item.Entry.Description))
-                        replacement.Row(row - 1).Height = previous.Row(row - 1).Height;
+                    int sourceRow = group.Key;
+                    bool hasDescription = group.Any(item => !string.IsNullOrEmpty(item.Entry.Description));
+                    bool reserveDescription = hasDescription || settings.EnableImageDescriptions;
+                    long nextRow = lastBottom == 0 ? anchorRow :
+                        (long)lastBottom + 1 + settings.ImageGapRows;
+                    if (reserveDescription)
+                    {
+                        nextRow = Math.Max(nextRow, settings.IsPicturePositionMode ? 2L : 3L);
+                        if (lastBottom > 0) nextRow = Math.Max(nextRow, (long)lastBottom + 2);
+                    }
+                    if (nextRow > MaxRow)
+                        throw new InvalidOperationException("上詰め後の画像がExcelの最大行数を超えます。");
+                    int targetRow = (int)nextRow;
+
+                    // 行高を相対位置に対応させたうえで配置する。
+                    int sourceBottom = sourceRow;
+                    foreach (var item in group)
+                    {
+                        double offset;
+                        PictureTopLeftCell(item.Picture, out offset);
+                        double height = ReadPictureNumber(item.Picture, "Height") ?? item.Picture.OriginalHeight;
+                        sourceBottom = Math.Max(sourceBottom,
+                            GetBottomRowForHeight(previous, sourceRow, height + Math.Max(0, offset)));
+                    }
+                    long targetBottom = (long)targetRow + sourceBottom - sourceRow;
+                    if (targetBottom > MaxRow)
+                        throw new InvalidOperationException("上詰め後の画像がExcelの最大行数を超えます。");
+                    for (int r = sourceRow; r <= sourceBottom; r++)
+                        replacement.Row(targetRow + r - sourceRow).Height = previous.Row(r).Height;
+                    if (hasDescription)
+                        replacement.Row(targetRow - 1).Height = previous.Row(sourceRow - 1).Height;
+
+                    foreach (var item in group)
+                    {
+                        CopyPictureAt(replacement, item.Picture, targetRow, item.Entry.StartColumn);
+                        if (!string.IsNullOrEmpty(item.Entry.Description))
+                            WriteDescription(replacement, targetRow, item.Entry.Description);
+                    }
+                    lastBottom = (int)targetBottom;
                 }
+
                 worksheet = replacement;
                 oneShotRows.Remove(previous);
-                settings.Row = settings.StartRow;
-                foreach (var item in retained)
-                {
-                    SetOneShotRow(item.Entry.StartRow);
-                    // 旧シートの削除後も新画像のストリームを有効に保つ。
-                    var imageCopy = new MemoryStream();
-                    var source = item.Picture.ImageStream;
-                    source.Position = 0;
-                    source.CopyTo(imageCopy);
-                    imageCopy.Position = 0;
-                    AddImage(imageCopy, item.Picture.OriginalHeight,
-                        item.Entry.Description, restoring: true);
-                    if (item.Entry.StartRow > 1 && !string.IsNullOrEmpty(item.Entry.Description))
-                        replacement.Row(item.Entry.StartRow - 1).Height =
-                            Math.Max(replacement.Row(item.Entry.StartRow - 1).Height,
-                                previous.Row(item.Entry.StartRow - 1).Height);
-                }
-                if (retained.Length == 0 && !settings.IsPicturePositionMode)
-                    replacement.Cell(1, 1).Value = settings.StartRow;
+                bottomRowCache.Remove(replacement);
+                WriteLegacyNextRow(replacement);
+                if (hadOneShot) oneShotRows[replacement] = pendingRow;
                 if (backup != null)
+                {
+                    backup.RetainedOriginalIndices = retained.Select(item => item.OriginalIndex).ToArray();
                     backup.RetainedEntries = GetImageEntries().Select(ToUndoSignature).ToArray();
+                }
             }
             catch
             {
-                // 元のシートは成功が確定するまで削除しない。
                 if (replacement != null)
+                {
+                    oneShotRows.Remove(replacement);
                     replacement.Delete();
+                }
                 previous.Name = name;
                 worksheet = previous;
                 settings.Row = previousRow;
                 if (hadOneShot) oneShotRows[previous] = pendingRow;
                 bottomRowCache.Clear();
+                ModFlag = previousModFlag;
                 SetWorkSheetsDictionary();
                 throw;
             }
@@ -966,9 +1104,7 @@ namespace CaptureTool
             previous.Delete();
             if (backup != null)
             {
-                // 旧画像一覧の取り消しを確定時にだけ入れ替える。
                 InvalidateImageUndo();
-                // 保存で失敗しても退避ファイルは保持する。
                 imageDeletionUndo = backup;
                 backup.Adopted = true;
             }
@@ -1009,6 +1145,9 @@ namespace CaptureTool
             public string SheetName;
             public ImageUndoItem[] OriginalOrder;
             public ImageUndoSignature[] RetainedEntries;
+            // 上詰め後の画像順と、削除前の元の順序の対応。
+            public int[] RetainedOriginalIndices;
+            public string OriginalLegacyRow;
             public bool Adopted;
             public bool RestoreApplied;
         }
@@ -1131,7 +1270,9 @@ namespace CaptureTool
                 DirectoryPath = Path.Combine(Path.GetTempPath(), "CaptureToolForExcelUndo",
                     Guid.NewGuid().ToString("N")),
                 SheetName = worksheet.Name,
-                OriginalOrder = new ImageUndoItem[pictures.Length]
+                OriginalOrder = new ImageUndoItem[pictures.Length],
+                OriginalLegacyRow = settings.IsPicturePositionMode
+                    ? null : worksheet.Cell(1, 1).GetValue<string>()
             };
             try
             {
@@ -1147,8 +1288,8 @@ namespace CaptureTool
                         OriginalHeight = pic.OriginalHeight
                     };
                     result.OriginalOrder[i] = item;
-                    if (!item.Deleted) continue;
 
+                    // 残画像も上詰めで移動するため、元の位置と行高を全件控える。
                     item.Width = ReadPictureNumber(pic, "Width");
                     item.Height = ReadPictureNumber(pic, "Height");
                     ReadPictureOffset(pic, out item.OffsetX, out item.OffsetY);
@@ -1159,6 +1300,7 @@ namespace CaptureTool
                     for (int row = first; row <= bottom; row++)
                         item.RowHeights[row] = worksheet.Row(row).Height;
 
+                    if (!item.Deleted) continue; // バイト列の退避は削除対象のみ。
                     item.FilePath = Path.Combine(result.DirectoryPath, i.ToString() + ".image");
                     var source = pic.ImageStream; // ブック所有のストリームは破棄しない
                     long position = source.Position;
@@ -1207,7 +1349,7 @@ namespace CaptureTool
             finally { source.Position = position; }
         }
 
-        // 既存の画像削除は変更せず、取り消し時のみ残画像と退避画像でシートを再構築する。
+        // 上詰め後の残画像と退避画像から、削除前の配置を再構築する。
         public void UndoDeletedImages()
         {
             if (!CanUndoImageDeletion)
@@ -1215,7 +1357,12 @@ namespace CaptureTool
             ImageDeletionUndo undo = imageDeletionUndo;
             var entries = GetImageEntries();
             var pictures = worksheet.Pictures.ToArray();
-            if (entries.Length != undo.RetainedEntries.Length ||
+            if (undo.RetainedOriginalIndices == null ||
+                entries.Length != undo.RetainedEntries.Length ||
+                undo.RetainedOriginalIndices.Length != pictures.Length ||
+                undo.RetainedOriginalIndices.Distinct().Count() != pictures.Length ||
+                undo.RetainedOriginalIndices.Any(i => i < 0 || i >= undo.OriginalOrder.Length ||
+                    undo.OriginalOrder[i].Deleted) ||
                 entries.Where((entry, i) => !MatchesUndoSignature(undo.RetainedEntries[i], entry)).Any() ||
                 undo.OriginalOrder.Count(item => !item.Deleted) != pictures.Length)
                 throw new InvalidOperationException("画像一覧が変更されたため、削除を取り消せません。");
@@ -1241,67 +1388,51 @@ namespace CaptureTool
                     replacement = workbook.AddWorksheet(name, position + 1);
                     replacement.Column(1).Width = previous.Column(1).Width;
 
-                    // 残画像は現在の行高を、削除画像は退避時の行高を使用する。
-                    foreach (var pic in pictures)
-                    {
-                        double offset;
-                        var top = PictureTopLeftCell(pic, out offset);
-                        if (top == null) throw new InvalidOperationException("画像位置を取得できません。");
-                        double height = ReadPictureNumber(pic, "Height") ?? pic.OriginalHeight;
-                        int bottom = GetBottomRowForHeight(previous, top.Address.RowNumber,
-                            height + Math.Max(0, offset));
-                        for (int row = Math.Max(1, top.Address.RowNumber - 1); row <= bottom; row++)
-                            replacement.Row(row).Height = previous.Row(row).Height;
-                    }
-                    foreach (var item in undo.OriginalOrder.Where(item => item.Deleted))
+                    // 全画像の移動前の行高を復元する。
+                    foreach (var item in undo.OriginalOrder)
                         foreach (var row in item.RowHeights)
                             replacement.Row(row.Key).Height = row.Value;
 
                     worksheet = replacement;
                     oneShotRows.Remove(previous);
-                    settings.Row = settings.StartRow;
-                    int retainedIndex = 0;
-                    foreach (var item in undo.OriginalOrder)
+                    var retainedByOriginalIndex = undo.RetainedOriginalIndices
+                        .Select((originalIndex, i) => new { originalIndex, Picture = pictures[i] })
+                        .ToDictionary(x => x.originalIndex, x => x.Picture);
+                    for (int i = 0; i < undo.OriginalOrder.Length; i++)
                     {
-                        MemoryStream imageCopy;
-                        int startRow, startColumn, originalHeight, offsetX, offsetY;
-                        string description;
-                        double? width, height;
+                        var item = undo.OriginalOrder[i];
                         if (item.Deleted)
                         {
+                            MemoryStream imageCopy;
                             using (var file = new FileStream(item.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                                 imageCopy = CopyImageStream(file);
-                            startRow = item.StartRow;
-                            startColumn = item.StartColumn;
-                            description = item.Description;
-                            originalHeight = item.OriginalHeight;
-                            width = item.Width; height = item.Height;
-                            offsetX = item.OffsetX; offsetY = item.OffsetY;
+                            try
+                            {
+                                var added = replacement.AddPicture(imageCopy);
+                                MovePictureForUndo(added, replacement.Cell(item.StartRow, item.StartColumn),
+                                    item.OffsetX, item.OffsetY);
+                                RestorePictureNumber(added, "Width", item.Width);
+                                RestorePictureNumber(added, "Height", item.Height);
+                            }
+                            catch { imageCopy.Dispose(); throw; }
                         }
                         else
                         {
-                            var pic = pictures[retainedIndex];
-                            var entry = entries[retainedIndex++];
-                            imageCopy = CopyImageStream(pic.ImageStream);
-                            startRow = entry.StartRow;
-                            startColumn = entry.StartColumn;
-                            description = entry.Description;
-                            originalHeight = pic.OriginalHeight;
-                            width = ReadPictureNumber(pic, "Width");
-                            height = ReadPictureNumber(pic, "Height");
-                            ReadPictureOffset(pic, out offsetX, out offsetY);
+                            CopyPictureAt(replacement, retainedByOriginalIndex[i],
+                                item.StartRow, item.StartColumn);
                         }
-
-                        SetOneShotRow(startRow);
-                        try { AddImage(imageCopy, originalHeight, description, restoring: true); }
-                        catch { imageCopy.Dispose(); throw; }
-                        var added = replacement.Pictures.Last();
-                        MovePictureForUndo(added, replacement.Cell(startRow, startColumn), offsetX, offsetY);
-                        RestorePictureNumber(added, "Width", width);
-                        RestorePictureNumber(added, "Height", height);
+                        if (!string.IsNullOrEmpty(item.Description))
+                            WriteDescription(replacement, item.StartRow, item.Description);
                     }
-                    if (undo.OriginalOrder.Length == 0 && !settings.IsPicturePositionMode)
-                        replacement.Cell(1, 1).Value = settings.StartRow;
+
+                    if (!settings.IsPicturePositionMode && !string.IsNullOrEmpty(undo.OriginalLegacyRow))
+                    {
+                        int originalNextRow;
+                        if (int.TryParse(undo.OriginalLegacyRow, out originalNextRow))
+                            replacement.Cell(1, 1).Value = originalNextRow;
+                        else
+                            replacement.Cell(1, 1).Value = undo.OriginalLegacyRow;
+                    }
                     if (hadOneShot) oneShotRows[replacement] = pendingRow;
                 }
                 catch

@@ -6,6 +6,103 @@
         xmlns:local="clr-namespace:CaptureTool"
         mc:Ignorable="d"
         Title="ImageGridWindow" Height="600" Width="800">
+    <Window.Resources>
+        <!-- 画像一覧専用。外側の画面やアプリ全体のボタンには適用しない。 -->
+        <Style x:Key="ImageActionButtonBase" TargetType="{x:Type Button}">
+            <Setter Property="Background" Value="#FFF5F6F8"/>
+            <Setter Property="Foreground" Value="#FF202020"/>
+            <Setter Property="BorderBrush" Value="#FF6A737D"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border x:Name="buttonBorder"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="3" SnapsToDevicePixels="True">
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                                  RecognizesAccessKey="True"/>
+                                <Border x:Name="interactionOverlay" Background="Transparent"
+                                        CornerRadius="2" IsHitTestVisible="False"/>
+                                <!-- 明暗両方の枠を使い、どの背景でもキーボードフォーカスを示す。 -->
+                                <Grid x:Name="keyboardFocus" Visibility="Collapsed" IsHitTestVisible="False">
+                                    <Border BorderBrush="White" BorderThickness="2" CornerRadius="2"/>
+                                    <Border BorderBrush="#FF202020" BorderThickness="1" Margin="2" CornerRadius="1"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="interactionOverlay" Property="Background" Value="#1A000000"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="interactionOverlay" Property="Background" Value="#33000000"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="keyboardFocus" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <!-- 暗色のハイコントラスト配色を黒いオーバーレイで消さない。 -->
+                            <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                                <Setter TargetName="interactionOverlay" Property="Background" Value="Transparent"/>
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True"/>
+                                    <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource TemplatedParent}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter TargetName="buttonBorder" Property="BorderBrush"
+                                        Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                            </MultiDataTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="buttonBorder" Property="Background"
+                                        Value="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"/>
+                                <Setter TargetName="buttonBorder" Property="BorderBrush"
+                                        Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+                                <Setter Property="Foreground"
+                                        Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+                                <Setter TargetName="interactionOverlay" Property="Background" Value="Transparent"/>
+                                <Setter TargetName="keyboardFocus" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <!-- ハイコントラストでは指定色ではなくシステム色を使う。 -->
+                <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.ControlBrushKey}}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}"/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True"/>
+                        <Condition Binding="{Binding IsEnabled, RelativeSource={RelativeSource Self}}" Value="False"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ImageUndoButton" TargetType="{x:Type Button}"
+               BasedOn="{StaticResource ImageActionButtonBase}">
+            <Setter Property="Background" Value="#FF165B9E"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderBrush" Value="#FF10487E"/>
+        </Style>
+        <Style x:Key="ImageDangerButton" TargetType="{x:Type Button}"
+               BasedOn="{StaticResource ImageActionButtonBase}">
+            <Setter Property="Background" Value="#FFA32727"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderBrush" Value="#FF7F1C1C"/>
+        </Style>
+    </Window.Resources>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -92,6 +189,7 @@
                                        Background="#DDFFFFFF" HorizontalAlignment="Stretch" VerticalAlignment="Bottom"
                                        Margin="2,0,78,2" MaxHeight="38"/>
                             <Button Content="説明編集" Visibility="{Binding CaptionVisibility}"
+                                    Style="{StaticResource ImageActionButtonBase}"
                                     Click="EditDescriptionButton_Click" HorizontalAlignment="Right"
                                     VerticalAlignment="Bottom" Margin="2"/>
                         </Grid>
@@ -147,6 +245,7 @@
                             </CheckBox.Style>
                         </CheckBox>
                         <Button Content="削除" Click="DeletePhotoButton_Click"
+                                Style="{StaticResource ImageDangerButton}"
                                 HorizontalAlignment="Right" VerticalAlignment="Top"
                                 Margin="2" MinWidth="46" MinHeight="26"
                                 ToolTip="この画像を削除（確認画面を表示）"
@@ -179,16 +278,28 @@
         </Grid>
 
         <Grid x:Name="selectionGrid" Margin="2" Grid.Row="2" Visibility="{Binding SelectionVisibility}">
-            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-                <Button x:Name="undoDeleteButton" Content="削除を取り消す" Click="UndoDeleteButton_Click"
-                        IsEnabled="False" ToolTip="このシートの直前の画像削除を取り消す"/>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="undoDeleteButton" Grid.Column="0" Content="削除を取り消す"
+                    Style="{StaticResource ImageUndoButton}" Click="UndoDeleteButton_Click" IsEnabled="False" HorizontalAlignment="Left"
+                    VerticalAlignment="Top" Margin="0,0,8,0"
+                    ToolTip="このシートの直前の画像削除を取り消す"/>
+            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
                 <Button Content="選択削除" Click="BeginDeleteSelectionButton_Click"
-                        Visibility="{Binding NormalModeVisibility}" Margin="8,0,0,0"/>
+                        Style="{StaticResource ImageActionButtonBase}" Visibility="{Binding NormalModeVisibility}" Margin="4,0,0,0"
+                        ToolTip="削除対象の画像を選択します"/>
+                <Button Content="選択解除" Click="ClearDeleteSelectionButton_Click"
+                        Style="{StaticResource ImageActionButtonBase}" Visibility="{Binding DeleteModeVisibility}" Margin="4,0,0,0"
+                        ToolTip="画像の選択だけをすべて解除します。選択削除モードは継続します"/>
                 <Button x:Name="deleteButton" Content="選択した画像を削除" Click="deleteButton_Click"
-                        Visibility="{Binding DeleteModeVisibility}" Margin="8,0,0,0"/>
-                <Button x:Name="cancelButton" Content="選択解除" Margin="5,0,0,0" Click="cancelButton_Click"
-                        Visibility="{Binding DeleteModeVisibility}"/>
-            </StackPanel>
+                        Style="{StaticResource ImageDangerButton}" Visibility="{Binding DeleteModeVisibility}" Margin="4,0,0,0"
+                        ToolTip="選択した画像を確認後に削除します"/>
+                <Button x:Name="cancelButton" Content="キャンセル" Click="cancelButton_Click"
+                        Style="{StaticResource ImageActionButtonBase}" Visibility="{Binding DeleteModeVisibility}" Margin="4,0,0,0"
+                        ToolTip="選択を解除し、選択削除モードを終了します"/>
+            </WrapPanel>
         </Grid>
     </Grid>
 </Window>

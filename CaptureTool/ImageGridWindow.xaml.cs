@@ -378,6 +378,17 @@ namespace CaptureTool
             DeleteImagesRequested?.Invoke(this, selected);
         }
 
+        private void ClearDeleteSelectionButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (!imageGridSource.EnableCheckBox) return;
+
+            // 処理待ちの削除要求が、解除後の選択に対して実行されないようにする。
+            deleteSelectionVersion++;
+            foreach (var photo in Photos)
+                photo.CheckBoxIsChecked = false;
+            photoListView.SelectedItems.Clear();
+        }
+
         private void cancelButton_Click(object sender, RoutedEventArgs e)
         {
             EndDeleteSelection();

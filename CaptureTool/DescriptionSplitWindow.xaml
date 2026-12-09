@@ -1,0 +1,37 @@
+﻿<Window x:Class="CaptureTool.DescriptionSplitWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="説明の分解設定" Width="560" Height="370" MinWidth="480" MinHeight="300"
+        WindowStartupLocation="CenterOwner">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="自動分解（試験項目の表示時）" FontWeight="SemiBold"/>
+        <ComboBox x:Name="modeBox" Grid.Row="1" Margin="0,7">
+            <ComboBoxItem Content="改行ごと"/>
+            <ComboBoxItem Content="行頭の番号ごと"/>
+            <ComboBoxItem Content="行頭の箇条書き記号ごと"/>
+            <ComboBoxItem Content="空行ごと"/>
+            <ComboBoxItem Content="分解しない"/>
+        </ComboBox>
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="0,4,0,8">
+                <TextBlock Text="手動分割に使う区切り文字（任意）" FontWeight="SemiBold"/>
+                <TextBox x:Name="delimiterBox" Width="180" HorizontalAlignment="Left" Margin="0,5"/>
+                <TextBlock TextWrapping="Wrap" Margin="0,2"
+                           Text="説明一覧で1件を選び、「選択1件を分割」を押すと、この区切り文字で分割します。空欄のまま適用できますが、その場合は手動分割できません。"/>
+                <TextBlock TextWrapping="Wrap" Margin="0,4"
+                           Text="例：A|B を | で分割 → A| と B。区切り文字は削除しません。\n は改行、\r は復帰を表します。"/>
+                <TextBlock x:Name="hintText" TextWrapping="Wrap" Foreground="#52677D" Margin="0,4"
+                           Text="自動分解の方法を変更すると、現在の説明選択は解除されます。"/>
+            </StackPanel>
+        </ScrollViewer>
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="キャンセル" IsCancel="True" MinWidth="90" Margin="0,0,8,0" Padding="8,4"/>
+            <Button Content="適用" IsDefault="True" Click="Apply_Click" MinWidth="90" Padding="8,4"/>
+        </StackPanel>
+    </Grid>
+</Window>

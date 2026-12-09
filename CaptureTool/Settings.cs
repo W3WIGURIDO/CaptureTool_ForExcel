@@ -338,13 +338,13 @@ namespace CaptureTool
         }
 
         // アプリが作る新しいシートの説明列(A)の幅。既存シートは自動変更しない。
-        private int _DescriptionColumnWidth = 50;
+        private int _DescriptionColumnWidth = 160;
         public int DescriptionColumnWidth
         {
             get => _DescriptionColumnWidth;
             set
             {
-                if (value < 15 || value > 100)
+                if (value < 15 || value > 255)
                     throw new ArgumentOutOfRangeException(nameof(DescriptionColumnWidth));
                 _DescriptionColumnWidth = value;
                 RaisePropertyChanged();
@@ -758,6 +758,18 @@ namespace CaptureTool
             return tmpSampleFileName;
         }
 
+        // 試験仕様書の読込設定。文書パス・本文・自動追加のON状態は保存しない。
+        public string SpecSheetName { get; set; } = "試験項目票３";
+        public string SpecNameColumn { get; set; } = "C";
+        public string SpecNumberColumns { get; set; } = "D,E,F";
+        public string SpecDescriptionColumn { get; set; } = "I";
+        public string SpecNumberSeparator { get; set; } = "-";
+        public int SpecStartRow { get; set; } = 7;
+        public int SpecEndRow { get; set; } = 0;
+        public int SpecSplitMode { get; set; } = 0;
+        public int SpecImportMode { get; set; } = 0;
+        public string SpecSplitDelimiter { get; set; } = @"\n";
+
         const string SettingFile = "setting.xml";
         public Settings()
         {
@@ -833,9 +845,9 @@ namespace CaptureTool
                 StartRow = startRow >= 1 && startRow <= 1048576 ? startRow : 1;
                 int gapRows = GetIntFromString(nameof(ImageGapRows), 1);
                 ImageGapRows = gapRows >= 0 && gapRows <= 1048575 ? gapRows : 1;
-                int descriptionWidth = GetIntFromString(nameof(DescriptionColumnWidth), 50);
-                DescriptionColumnWidth = descriptionWidth >= 15 && descriptionWidth <= 100
-                    ? descriptionWidth : 50;
+                int descriptionWidth = GetIntFromString(nameof(DescriptionColumnWidth), 160);
+                DescriptionColumnWidth = descriptionWidth >= 15 && descriptionWidth <= 255
+                    ? descriptionWidth : 160;
                 int rowMode = GetIntFromString(nameof(RowManagementModeIndex), 0);
                 RowManagementModeIndex = rowMode == 1 ? 1 : 0;
 
@@ -865,6 +877,20 @@ namespace CaptureTool
                 EnableWorkBookAutoSave = GetBoolFromString(nameof(EnableWorkBookAutoSave), true);
                 EnableRowPositionCache = GetBoolFromString(nameof(EnableRowPositionCache), false);
                 EnableImageDescriptions = GetBoolFromString(nameof(EnableImageDescriptions), false);
+                SpecSheetName = GetStringFromSettingFile(nameof(SpecSheetName), "試験項目票３");
+                SpecNameColumn = GetStringFromSettingFile(nameof(SpecNameColumn), "C");
+                SpecNumberColumns = GetStringFromSettingFile(nameof(SpecNumberColumns), "D,E,F");
+                SpecDescriptionColumn = GetStringFromSettingFile(nameof(SpecDescriptionColumn), "I");
+                SpecNumberSeparator = tmpel.Element(nameof(SpecNumberSeparator))?.Value ?? "-";
+                int specStart = GetIntFromString(nameof(SpecStartRow), 7);
+                SpecStartRow = specStart >= 1 && specStart <= 1048576 ? specStart : 7;
+                int specEnd = GetIntFromString(nameof(SpecEndRow), 0);
+                SpecEndRow = specEnd >= 0 && specEnd <= 1048576 ? specEnd : 0;
+                int specSplit = GetIntFromString(nameof(SpecSplitMode), 0);
+                SpecSplitMode = specSplit >= 0 && specSplit <= 4 ? specSplit : 0;
+                int specImport = GetIntFromString(nameof(SpecImportMode), 0);
+                SpecImportMode = specImport >= 0 && specImport <= 2 ? specImport : 0;
+                SpecSplitDelimiter = tmpel.Element(nameof(SpecSplitDelimiter))?.Value ?? @"\n";
             }
             else
             {
@@ -910,6 +936,16 @@ namespace CaptureTool
                 new XElement(nameof(StartRow), StartRow.ToString()),
                 new XElement(nameof(ImageGapRows), ImageGapRows.ToString()),
                 new XElement(nameof(DescriptionColumnWidth), DescriptionColumnWidth.ToString()),
+                new XElement(nameof(SpecSheetName), SpecSheetName ?? ""),
+                new XElement(nameof(SpecNameColumn), SpecNameColumn ?? ""),
+                new XElement(nameof(SpecNumberColumns), SpecNumberColumns ?? ""),
+                new XElement(nameof(SpecDescriptionColumn), SpecDescriptionColumn ?? ""),
+                new XElement(nameof(SpecNumberSeparator), SpecNumberSeparator ?? ""),
+                new XElement(nameof(SpecStartRow), SpecStartRow.ToString()),
+                new XElement(nameof(SpecEndRow), SpecEndRow.ToString()),
+                new XElement(nameof(SpecSplitMode), SpecSplitMode.ToString()),
+                new XElement(nameof(SpecImportMode), SpecImportMode.ToString()),
+                new XElement(nameof(SpecSplitDelimiter), SpecSplitDelimiter ?? @"\n"),
                 new XElement(nameof(RowManagementModeIndex), RowManagementModeIndex.ToString()),
                 new XElement(nameof(EnableRowPositionCache), EnableRowPositionCache.ToString()),
                 new XElement(nameof(EnableImageDescriptions), EnableImageDescriptions.ToString()),
@@ -975,7 +1011,17 @@ namespace CaptureTool
         {
             StartRow = 1;
             ImageGapRows = 1;
-            DescriptionColumnWidth = 50;
+            DescriptionColumnWidth = 160;
+            SpecSheetName = "試験項目票３";
+            SpecNameColumn = "C";
+            SpecNumberColumns = "D,E,F";
+            SpecDescriptionColumn = "I";
+            SpecNumberSeparator = "-";
+            SpecStartRow = 7;
+            SpecEndRow = 0;
+            SpecSplitMode = 0;
+            SpecImportMode = 0;
+            SpecSplitDelimiter = @"\n";
             RowManagementModeIndex = 0;
             EnableRowPositionCache = false;
             EnableImageDescriptions = false;

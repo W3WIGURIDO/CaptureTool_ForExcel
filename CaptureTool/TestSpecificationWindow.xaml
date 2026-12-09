@@ -1,0 +1,134 @@
+<Window x:Class="CaptureTool.TestSpecificationWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:CaptureTool"
+        Title="試験項目" Width="760" Height="540" MinWidth="400" MinHeight="300"
+        WindowStartupLocation="CenterOwner">
+    <Window.Resources>
+        <local:DescriptionDisplayConverter x:Key="DescriptionDisplayConverter"/>
+    </Window.Resources>
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <!-- 小さいウィンドウではヘッダーをスクロールし、説明一覧の領域を確保する。 -->
+        <ScrollViewer Grid.Row="0" MaxHeight="140" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+        <StackPanel>
+            <WrapPanel>
+                <Button Content="仕様書を開く…" Click="Open_Click" Padding="8,3" Margin="0,0,5,3"/>
+                <Button x:Name="recentButton" Content="最近の仕様書 ▾" Click="Recent_Click"
+                        ToolTip="最近読み込んだ仕様書を、そのときの取込設定で再読込します。"
+                        Padding="8,3" Margin="0,0,5,3"/>
+                <Button Content="分解設定…" Click="SplitSettings_Click" Padding="8,3" Margin="0,0,5,3"/>
+                <TextBlock x:Name="fileText" Text="試験仕様書：未読込" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" MaxWidth="200"
+                           ToolTip="仕様書の読込状況"/>
+            </WrapPanel>
+            <TextBlock x:Name="persistenceStatus" TextWrapping="Wrap" Foreground="#8A5700"
+                       Background="#FFFFE4" FontWeight="SemiBold" Margin="0,2"
+                       Visibility="Collapsed"/>
+        </StackPanel>
+        <Border x:Name="warningBorder" Background="#FFFFE4" BorderBrush="#D19A00"
+                BorderThickness="1" Padding="6" Margin="0,4" Visibility="Collapsed">
+            <TextBlock x:Name="warningText" TextWrapping="Wrap" Foreground="#634500" FontWeight="SemiBold"/>
+        </Border>
+        <Grid Margin="0,3,0,6">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock x:Name="sheetStatus" Text="キャプチャ側シート：未選択"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                <TextBlock x:Name="currentStatus" Text="試験項目：未選択" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                <CheckBox x:Name="selectFirstOnItemChangeCheck" Content="項目切替時に最初の説明を選択"
+                          Checked="Options_Changed" Unchecked="Options_Changed" ToolTip="試験項目を手動または自動で切り替えたときに選択します。"/>
+                <CheckBox x:Name="advanceCheck" Content="撮影後に次の説明を選択"
+                          Margin="0,4,0,0" Checked="Options_Changed" Unchecked="Options_Changed"/>
+                <CheckBox x:Name="clearAfterCaptureCheck" Content="撮影後に説明の選択を解除"
+                          Margin="0,4,0,0" Checked="Options_Changed" Unchecked="Options_Changed"/>
+            </StackPanel>
+        </Grid>
+        </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="150" MinWidth="100"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*" MinWidth="180"/>
+            </Grid.ColumnDefinitions>
+            <Grid Grid.Column="0" Margin="0,0,3,0">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <TextBlock Text="試験項目（クリックで表示）" FontWeight="SemiBold"/>
+                <DockPanel Grid.Row="1" Margin="0,4">
+                    <TextBlock Text="検索 " VerticalAlignment="Center"/>
+                    <TextBox x:Name="searchBox" TextChanged="Search_Changed" MinWidth="80"/>
+                </DockPanel>
+                <ListBox x:Name="itemList" Grid.Row="2" SelectionChanged="Item_SelectionChanged"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate><TextBlock Text="{Binding Display}" TextWrapping="Wrap" Margin="3"/></DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Grid>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                          ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
+                          Background="#D4DCE4" ShowsPreview="True" Focusable="True"
+                          Cursor="SizeWE" ToolTip="ドラッグまたは矢印キーで一覧の幅を調整"
+                          AutomationProperties.Name="試験項目一覧と説明一覧の幅を調整"/>
+            <Grid Grid.Column="2" Margin="3,0,0,0">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <TextBlock Text="説明（クリックで選択／解除）" FontWeight="SemiBold"/>
+                <WrapPanel Grid.Row="1" Margin="0,4">
+                    <Button Content="全選択" Click="SelectAll_Click" Margin="0,0,5,0"/>
+                    <Button Content="選択解除" Click="ClearSelection_Click" Margin="0,0,5,0"/>
+                    <Button Content="連続項目を結合" Click="Merge_Click" Margin="0,0,5,0"/>
+                    <Button Content="選択1件を分割" Click="ManualSplit_Click" Margin="0,0,5,0"/>
+                    <TextBlock x:Name="actionStatus" Text="説明の選択：0件。"
+                               VerticalAlignment="Center" Margin="2,0,0,0"
+                               Foreground="#52677D" TextTrimming="CharacterEllipsis" MaxWidth="160"/>
+                </WrapPanel>
+                <Grid Grid.Row="2">
+                    <ListBox x:Name="partsList" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingStackPanel.IsVirtualizing="True">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="0"/>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalContentAlignment="Stretch"
+                                          Padding="1,0" ToolTip="説明をクリックまたはSpaceで選択">
+                                    <CheckBox.Content>
+                                        <TextBlock Text="{Binding Text, Converter={StaticResource DescriptionDisplayConverter}}"
+                                                   TextWrapping="Wrap"/>
+                                    </CheckBox.Content>
+                                </CheckBox>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="descriptionGuide" Text="左側の試験項目をクリックすると、ここに説明を表示します。"
+                               Foreground="#52677D" TextWrapping="Wrap" Margin="10" IsHitTestVisible="False"/>
+                </Grid>
+            </Grid>
+        </Grid>
+        <!-- 一時通知は重ねて表示し、専用の常設行を確保しない。 -->
+        <Border x:Name="noticeBorder" Grid.RowSpan="2" Panel.ZIndex="10" Visibility="Collapsed"
+                HorizontalAlignment="Center" VerticalAlignment="Bottom" MaxWidth="550"
+                Margin="8,0,8,8" Padding="9,6" BorderThickness="1" CornerRadius="4"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="noticeText" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                       MaxHeight="92"/>
+        </Border>
+    </Grid>
+</Window>

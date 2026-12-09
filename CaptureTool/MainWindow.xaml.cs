@@ -50,6 +50,9 @@ namespace CaptureTool
         // 一覧はブック全体で1枚だけ。現在の選択シートへ追従する。
         private ImageGridWindow imageGridWindow;
         private bool imageGridNeedsReload;
+        private TestSpecificationWindow testSpecificationWindow;
+        private object specificationWorkbookIdentity;
+
         private ImageGridWindow[] OpenImageGridWindows =>
             imageGridWindow == null ? new ImageGridWindow[0] : new[] { imageGridWindow };
         private int appliedImageListDisplayModeIndex;
@@ -104,6 +107,7 @@ namespace CaptureTool
                     (_saveWaitCancelled && !allowWhenSaveCancelled))
                     return;
                 await operation();
+                SyncSpecificationTarget();
                 if (closedXML != null && closedXML.HasPendingFileLock &&
                     !_saveWaitCancelled && !_discardOnClose)
                     await WaitForFileUnlockAsync();
@@ -125,6 +129,55 @@ namespace CaptureTool
                     MessageBox.Show(this, ex.Message, "ブック操作エラー",
                         MessageBoxButton.OK, MessageBoxImage.Error);
             }
+            finally
+            {
+                try { SyncSpecificationTarget(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+            }
+        }
+
+        private void TestSpecificationButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (testSpecificationWindow == null)
+            {
+                var window = new TestSpecificationWindow(settings);
+                testSpecificationWindow = window;
+                window.WarningChanged += text =>
+                {
+                    specificationWarningText.Text = text;
+                    specificationWarningBorder.Visibility = string.IsNullOrEmpty(text)
+                        ? Visibility.Collapsed : Visibility.Visible;
+                };
+                window.CaptureStatusChanged += text =>
+                {
+                    specificationCaptureStatusText.Text = text;
+                    specificationCaptureStatusText.Visibility = string.IsNullOrEmpty(text)
+                        ? Visibility.Collapsed : Visibility.Visible;
+                    specificationCaptureStatusText.Foreground =
+                        text != null && text.StartsWith("⚠")
+                            ? System.Windows.Media.Brushes.DarkGoldenrod
+                            : System.Windows.Media.Brushes.SlateGray;
+                };
+                window.PublishCaptureStatus();
+                SyncSpecificationTarget(true);
+            }
+            if (testSpecificationWindow.Visibility != Visibility.Visible)
+                testSpecificationWindow.Show();
+            testSpecificationWindow.Activate();
+        }
+
+        // キュー終了後に実際のブック・シートへ同期する。
+        private void SyncSpecificationTarget(bool force = false)
+        {
+            if (testSpecificationWindow == null) return;
+            object identity = closedXML?.WorkbookIdentity;
+            if (!ReferenceEquals(identity, specificationWorkbookIdentity))
+            {
+                specificationWorkbookIdentity = identity;
+                force = true;
+            }
+            testSpecificationWindow.SyncSheet(
+                closedXML != null && closedXML.HasWorkbook ? closedXML.CurrentWorksheetName : null, force);
         }
 
         private async Task WaitForFileUnlockAsync()
@@ -252,6 +305,8 @@ namespace CaptureTool
                 }
                 else
                     CloseImageGridWindows();
+                testSpecificationWindow?.CloseForExit();
+                testSpecificationWindow = null;
                 closedXML?.UnloadWorkBook();
                 return;
             }
@@ -261,6 +316,8 @@ namespace CaptureTool
             _closingRequested = true;
             if (imageGridWindow != null)
                 imageGridWindow.IsEnabled = false; // ダイアログ中に説明を変更させない
+            if (testSpecificationWindow != null)
+                testSpecificationWindow.IsEnabled = false;
             await Task.Yield();
             try
             {
@@ -389,6 +446,8 @@ namespace CaptureTool
                     _closingRequested = false;
                     if (imageGridWindow != null)
                         imageGridWindow.IsEnabled = true;
+                    if (testSpecificationWindow != null)
+                        testSpecificationWindow.IsEnabled = true;
                     UpdateMainSaveStatus();
                 }
             }
@@ -566,6 +625,16 @@ namespace CaptureTool
                 return;
 
             bool screenCapture = hotKey.HotKeyName == ScreenCapture;
+            // 設定ダイアログが開いている間は誤撮影を防ぐ。
+            if (testSpecificationWindow != null && testSpecificationWindow.IsSettingsDialogOpen)
+                return;
+            if (!screenCapture && testSpecificationWindow != null &&
+                testSpecificationWindow.IsVisible &&
+                MainProcess.GetForegroundWindow() == new System.Windows.Interop.WindowInteropHelper(testSpecificationWindow).Handle)
+            {
+                testSpecificationWindow.FocusWarning();
+                return;
+            }
             EnqueueWorkbookOperation((Func<Task>)(async () =>
             {
                 if (!TryCommitNextInsertRow(true))
@@ -587,6 +656,7 @@ namespace CaptureTool
                 // メイン／ミニウィンドウや一覧を撮影後に勝手に表示しない。
                 bool restoreTargetWindow = false;
                 ImageGridWindow hiddenImageGrid = null;
+                TestSpecificationWindow hiddenSpecification = null;
                 bool updateGridAfterRestore = false;
                 try
                 {
@@ -604,11 +674,54 @@ namespace CaptureTool
                             hiddenImageGrid = imageGridWindow;
                             hiddenImageGrid.Visibility = Visibility.Hidden;
                         }
+                        if (screenCapture && testSpecificationWindow != null &&
+                            testSpecificationWindow.Visibility == Visibility.Visible)
+                        {
+                            hiddenSpecification = testSpecificationWindow;
+                            hiddenSpecification.Visibility = Visibility.Hidden;
+                        }
                         await Task.Delay(200); // UI スレッドは待機中も操作可能
                     }
                     if (_closingRequested || _discardOnClose) return;
 
-                    // 画像の追加から自動保存の完了まで、この処理列の１件として実行する。
+                    // 選択中シートと内容を実際の撮影直前に確定する。
+                    SyncSpecificationTarget();
+                    TestSpecificationWindow spec = testSpecificationWindow;
+                    if (spec != null && spec.IsSettingsDialogOpen)
+                    {
+                        spec.SettingsDialogWarning();
+                        return;
+                    }
+                    DescriptionSnapshot snapshot = spec?.Snapshot();
+                    Debug.WriteLine("撮影時の仕様書説明: " +
+                        (snapshot == null ? "選択なし" : snapshot.Text.Length + "文字"));
+                    if (snapshot != null)
+                    {
+                        // 切替がキュー待ちの場合、画面と実際の挿入先が異なる。
+                        if (!(WorkSheetSelect.SelectedValue is int shownPosition) ||
+                            shownPosition != closedXML.CurrentWorksheetPosition)
+                        {
+                            spec.PendingSheetWarning();
+                            return;
+                        }
+                        if (!string.IsNullOrWhiteSpace(draftDescription))
+                        {
+                            spec.ManualDraftTakesPriority();
+                            snapshot = null;
+                        }
+                        else
+                        {
+                            draftDescription = snapshot.Text;
+                            if (draftDescription.Length > 32767)
+                            {
+                                spec.TooLongWarning();
+                                return;
+                            }
+                        }
+                    }
+                    DescriptionSnapshot capturedSnapshot = snapshot;
+                    bool imageInserted = false;
+                    // 挿入後に通知し、保存エラーでも画像を重複追加しない。
                     bool captured = MainProcess.CaptureScreen(closedXML,
                         overlayTime: settings.OverlayTimeInt,
                         enableOverlay: settings.EnableOverlay == true,
@@ -622,20 +735,33 @@ namespace CaptureTool
                         imageGridHeight: settings.OverlayY,
                         enableSetArrow: settings.EnableSetArrow == true,
                         pixelFormat: pixelFormat,
-                        description: draftDescription);
-                    if (captured)
+                        description: draftDescription,
+                        imageInserted: capturedSnapshot == null ? (Action)null :
+                            () =>
+                            {
+                                imageInserted = true;
+                                if (closedXML.LastInsertedDescriptionVerified)
+                                    spec.Captured(capturedSnapshot, closedXML.LastInsertedDescriptionSheet,
+                                        closedXML.LastInsertedDescriptionCell);
+                                else
+                                    spec.DescriptionVerificationWarning(closedXML.LastInsertedDescriptionSheet,
+                                        closedXML.LastInsertedDescriptionCell);
+                            });
+                    if (!captured && capturedSnapshot != null && !imageInserted)
+                        spec.CaptureFailedWarning();
+                    if (captured && capturedSnapshot == null && draftDescription != null &&
+                        nextImageDescriptionTextBox.Text == draftDescription)
+                        nextImageDescriptionTextBox.Clear();
+
+                    if ((captured && settings.EnableImageGridSourceAutoUpdate == true) ||
+                        (capturedSnapshot != null && imageInserted))
                     {
-                        if (draftDescription != null && nextImageDescriptionTextBox.Text == draftDescription)
-                            nextImageDescriptionTextBox.Clear();
-                        if (settings.EnableImageGridSourceAutoUpdate == true)
-                        {
-                            // 一時的に隠した一覧は、表示を戻してから更新する。
-                            // 隠れた一覧は UpdateViewImageWindowSource が更新しないため。
-                            if (hiddenImageGrid != null)
-                                updateGridAfterRestore = true;
-                            else
-                                UpdateViewImageWindowSource();
-                        }
+                        // 仕様書説明付きの画像は、保存に失敗した場合も一覧に反映する。
+                        // 一時的に隠した一覧は表示を戻してから更新する。
+                        if (hiddenImageGrid != null)
+                            updateGridAfterRestore = true;
+                        else
+                            UpdateViewImageWindowSource();
                     }
                 }
                 finally
@@ -651,6 +777,9 @@ namespace CaptureTool
                         if (hiddenImageGrid != null && !hiddenImageGrid.IsClosedForEditing &&
                             ReferenceEquals(imageGridWindow, hiddenImageGrid))
                             hiddenImageGrid.Visibility = Visibility.Visible;
+                        if (hiddenSpecification != null && !_closeApproved &&
+                            ReferenceEquals(testSpecificationWindow, hiddenSpecification))
+                            hiddenSpecification.Visibility = Visibility.Visible;
                     }
                 }
                 if (updateGridAfterRestore)
@@ -911,9 +1040,9 @@ namespace CaptureTool
             width = settings.DescriptionColumnWidth;
             if (!excelSettingsVisited) return true;
             if (!int.TryParse(descriptionColumnWidthTextBox.Text, out width) ||
-                width < 15 || width > 100)
+                width < 15 || width > 255)
             {
-                MessageBox.Show(this, "説明列（A列）の幅は15～100の整数で指定してください。",
+                MessageBox.Show(this, "説明列（A列）の幅は15～255の整数で指定してください。",
                     "入力エラー", MessageBoxButton.OK, MessageBoxImage.Warning);
                 descriptionColumnWidthTextBox.Focus();
                 descriptionColumnWidthTextBox.SelectAll();
@@ -1585,6 +1714,7 @@ namespace CaptureTool
             settings.WorkSheetsIndex = index;
             closedXML.ChangeSelectionWorkSheet(settings.WorkSheets.ElementAt(index).Key);
             ShowCurrentSheetInImageGrid(force: true);
+            SyncSpecificationTarget(true);
         }
 
         private void UpdateViewImageWindowSource()

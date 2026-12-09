@@ -55,7 +55,14 @@
                             <MenuItem Header="シートを削除" Click="deleteWorkSheetButton_Click"/>
                         </MenuItem>
                     </Menu>
+                    <Button x:Name="testSpecificationButton" Content="試験仕様書" Click="TestSpecificationButton_Click"
+                            Margin="5,0,0,0" MinWidth="80"/>
                 </WrapPanel>
+                <Border x:Name="specificationWarningBorder" Background="#FFFFE4" BorderBrush="#D19A00"
+                        BorderThickness="1" Padding="4,2" Margin="3,0,3,3" Visibility="Collapsed">
+                    <TextBlock x:Name="specificationWarningText" Foreground="#634500"
+                               TextWrapping="Wrap" FontWeight="SemiBold"/>
+                </Border>
             </StackPanel>
             <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled">
@@ -76,6 +83,9 @@
                             ToolTip="説明セルと画像配置の設定を開く"
                             AutomationProperties.Name="説明セルとExcel出力の設定を開く"/>
                 </Grid>
+                <TextBlock x:Name="specificationCaptureStatusText" Margin="3,0,3,5"
+                           Foreground="#52677D" TextWrapping="Wrap"
+                           Visibility="Collapsed"/>
                 <WrapPanel Margin="3,0,3,3" VerticalAlignment="Center">
                     <TextBlock Text="次回挿入行（次の1枚）：" VerticalAlignment="Center"/>
                     <TextBox x:Name="nextInsertRowTextBox" Text="{Binding Row, Mode=OneWay}"
@@ -352,8 +362,8 @@
                                 <TextBox x:Name="descriptionColumnWidthTextBox"
                                          Text="{Binding DescriptionColumnWidth, Mode=OneWay}"
                                          Width="55" Margin="8,0,8,0"
-                                         ToolTip="新しく作るシートのA列幅。15～100の整数。既存シートは自動変更しません。"/>
-                                <TextBlock Text="新規シート用（15～100）"
+                                         ToolTip="新しく作るシートのA列幅。15～255の整数。既存シートは自動変更しません。"/>
+                                <TextBlock Text="新規シート用（15～255）"
                                            VerticalAlignment="Center" Foreground="#52677D"/>
                             </WrapPanel>
                             <WrapPanel Margin="0,2,0,3">
